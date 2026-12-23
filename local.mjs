@@ -1,41 +1,80 @@
-import {DatabaseSync} from 'node:sqlite';
-import {readFileSync} from 'node:fs';
-import {createServer} from 'node:http';
-import {pathToFileURL} from 'node:url';
-import {resolve} from 'node:path';
-export function setup(){
- const db=new DatabaseSync(':memory:');
- db.exec(readFileSync(new URL('./drizzle/0000_initial.sql',import.meta.url),'utf8'));
- function prep(sql){const stmt=db.prepare(sql);return {bind(...v){return {
- first:()=>stmt.get(...v)||null,all:()=>({results:stmt.all(...v)}),run:()=>stmt.run(...v)
- };}};}
- const DB={prepare:prep,async batch(stmts){db.exec('BEGIN');try {const all=stmts.map(s=>s.run());db.exec('COMMIT');return all;}catch(e){db.exec('ROLLBACK');throw e;}}};
- // D1 serializes statements; the local server serializes Worker invocations to emulate that.
- return {DB,db};
-}
-export async function startLocal(port = 0) {
- const {default:app}=await import('./dist/server/index.js'); const env=setup();
- let pending=Promise.resolve();
- const server=createServer(async (req,res)=>{
-  const chunks=[];let bytes=0;
-  for await(const chunk of req){
-   bytes+=chunk.length;
-   if(bytes>4096){res.writeHead(413);res.end('Request too large');return;}
-   chunks.push(chunk);
+import { createClient } from '@libsql/client';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
+import { createHandler } from './server/http.js';
+import { migrate } from './server/migrate.js';
+import { securityHeaders } from './server/response.js';
+import { adaptDatabase } from './server/turso.js';
+
+export async function setup() {
+  const client = createClient({ url: 'file::memory:' });
+  try {
+    await migrate(client);
+    return { db: adaptDatabase(client), close: () => client.close() };
+  } catch (error) {
+    client.close();
+    throw error;
   }
-  const body=Buffer.concat(chunks);
-  const r=new Request('http://'+req.headers.host+req.url,{method:req.method,headers:req.headers,body:body.length?body:undefined});
-  const next=pending.then(()=>app.fetch(r,env));pending=next.catch(()=>{});
-  try{const result=await next;res.writeHead(result.status,Object.fromEntries(result.headers));res.end(Buffer.from(await result.arrayBuffer()));}
-  catch{res.writeHead(500);res.end('Server error');}
- });
- await new Promise((ready, reject) => {
-  server.once('error', reject);
-  server.listen(port, '127.0.0.1', ready);
- });
- return server;
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
- const server = await startLocal(Number(process.env.PORT || 8787));
- console.log('Common Ground is running at http://127.0.0.1:'+server.address().port);
+
+export async function startLocal(port = 0) {
+  const assets = new Map();
+  for (const [path, file, type] of [
+    ['/', 'index.html', 'text/html; charset=utf-8'],
+    ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
+    ['/style.css', 'style.css', 'text/css; charset=utf-8'],
+    ['/phone-line.webp', 'phone-line.webp', 'image/webp'],
+  ]) {
+    assets.set(path, { body: await readFile(new URL('./dist/' + file, import.meta.url)), type });
+  }
+  const { db, close } = await setup();
+  const handle = createHandler(() => db);
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://' + req.headers.host);
+      if (url.pathname.startsWith('/api/')) {
+        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+        const request = new Request(url, {
+          method: req.method,
+          headers: req.headers,
+          ...(hasBody && { body: Readable.toWeb(req), duplex: 'half' }),
+        });
+        const response = await handle(request);
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        res.end(Buffer.from(await response.arrayBuffer()));
+        return;
+      }
+
+      const asset = assets.get(url.pathname);
+      if (!asset) {
+        res.writeHead(404, securityHeaders).end('Not found');
+      } else if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { ...securityHeaders, allow: 'GET, HEAD' }).end();
+      } else {
+        res.writeHead(200, { ...securityHeaders, 'content-type': asset.type });
+        res.end(req.method === 'HEAD' ? undefined : asset.body);
+      }
+    } catch {
+      res.writeHead(500, securityHeaders).end('Server error');
+    }
+  });
+  try {
+    await new Promise((ready, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', ready);
+    });
+  } catch (error) {
+    close();
+    throw error;
+  }
+  server.on('close', close);
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const server = await startLocal(Number(process.env.PORT || 8787));
+  console.log('Common Ground is running at http://127.0.0.1:' + server.address().port);
 }

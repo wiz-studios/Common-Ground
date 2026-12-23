@@ -1,19 +1,25 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
-import {setup} from './local.mjs';
-import worker from './dist/server/index.js';
+import {setup, startLocal} from './local.mjs';
+import { createHandler } from './server/http.js';
+import { readFile, mkdtemp, writeFile, rm, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join as pathJoin } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createClient } from '@libsql/client';
+import { adaptDatabase, createTursoClient } from './server/turso.js';
+import { migrate } from './server/migrate.js';
 
 const url = 'https://example.test';
 const token = () => randomBytes(32).toString('hex');
 const hash = key => createHash('sha256').update(key).digest('hex');
-function fixture() {
-  const env = setup();
+function requests(handle) {
   async function req(action, key, fields = {}, origin = url) {
-    const response = await worker.fetch(new Request(url + '/api/' + action, {
+    const response = await handle(new Request(url + '/api/' + action, {
       method: 'POST', headers: {origin, 'content-type': 'application/json'},
       body: JSON.stringify({token: key, ...fields})
-    }), env);
+    }));
     return [response.status, await response.json()];
   }
   async function join(key, topic = 'music') {
@@ -24,13 +30,18 @@ function fixture() {
     assert.equal(status, 200);
     return body;
   }
-  return {env, req, join, state};
+  return {req, join, state};
 }
 
-test('two people match, delivery is explicit, unrelated sessions stay isolated, and report closes the chat', async () => {
-  const {env, req, join, state} = fixture();
+async function fixture(t) {
+  const env = await setup();
+  t.after(env.close);
+  return {env, ...requests(createHandler(() => env.db))};
+}
+
+test('two people match, delivery is explicit, unrelated sessions stay isolated, and report closes the chat', async t => {
+  const {env, req, join, state} = await fixture(t);
   const [a, b, c] = [token(), token(), token()];
-  assert.equal((await worker.fetch(new Request(url), env)).status, 200);
   assert.equal((await req('join', a, {topic: 'music'}))[0], 400);
   assert.equal((await req('join', a, {topic: 'music', adult: true}, 'https://unrelated.test'))[0], 403);
   await join(a);
@@ -64,14 +75,14 @@ test('two people match, delivery is explicit, unrelated sessions stay isolated, 
   assert.equal((await req('report', b, {room, reason: 'spam'}))[0], 200);
   assert.equal((await state(a, {room})).state, 'ended');
   assert.equal((await state(b, {room})).state, 'ended');
-  assert.equal(env.db.prepare('SELECT count(*) AS n FROM messages').get().n, 0);
-  assert.equal(env.db.prepare('SELECT reason FROM reports WHERE room=?').get(room).reason, 'spam');
+  assert.equal(await env.db.prepare('SELECT count(*) AS n FROM messages').first('n'), 0);
+  assert.equal(await env.db.prepare('SELECT reason FROM reports WHERE room=?').bind(room).first('reason'), 'spam');
   for (const key of [a, b]) await join(key);
   assert.equal((await state(a)).state, 'waiting');
 });
 
-test('normal leave ends both sides', async () => {
-  const {req, join, state} = fixture();
+test('normal leave ends both sides', async t => {
+  const {req, join, state} = await fixture(t);
   const a = token(), b = token();
   await join(a, 'casual');
   await join(b, 'casual');
@@ -83,9 +94,9 @@ test('normal leave ends both sides', async () => {
   assert.equal((await req('send', b, {room, text: 'Late', nonce: randomUUID()}))[0], 409);
 });
 
-test('the picker and join endpoint support the same three topics', async () => {
-  const {env, req, join} = fixture();
-  const html = await (await worker.fetch(new Request(url), env)).text();
+test('the picker and join endpoint support the same three topics', async t => {
+  const {req, join} = await fixture(t);
+  const html = await readFile(new URL('./dist/index.html', import.meta.url), 'utf8');
   const choices = [...html.matchAll(/name="topic" value="([^"]+)" data-label="([^"]+)"/g)].map(m => m.slice(1));
   assert.deepEqual(choices, [['casual', 'Just Chatting'], ['music', 'Music'], ['football', 'Football']]);
   for (const [value] of choices) await join(token(), value);
@@ -94,8 +105,8 @@ test('the picker and join endpoint support the same three topics', async () => {
   }
 });
 
-test('cancel removes a waiter, including when a match was assigned just before cancellation', async () => {
-  const {req, join, state} = fixture();
+test('cancel removes a waiter, including when a match was assigned just before cancellation', async t => {
+  const {req, join, state} = await fixture(t);
   const a = token(), b = token();
   await join(a);
   assert.equal((await state(a)).state, 'waiting');
@@ -109,14 +120,14 @@ test('cancel removes a waiter, including when a match was assigned just before c
   assert.equal((await state(b, {room})).state, 'ended');
 });
 
-test('a brief disconnect preserves the room and unacknowledged text, then expiry ends both sides', async () => {
-  const {env, req, join, state} = fixture();
+test('a brief disconnect preserves the room and unacknowledged text, then expiry ends both sides', async t => {
+  const {env, req, join, state} = await fixture(t);
   const a = token(), b = token();
   await join(a, 'football');
   await join(b, 'football');
   const {room} = await state(a);
-  const agePeer = ms => env.db.prepare('UPDATE sessions SET seen=? WHERE id=?').run(Date.now()-ms, hash(b));
-  agePeer(12_000);
+  const agePeer = ms => env.db.prepare('UPDATE sessions SET seen=? WHERE id=?').bind(Date.now() - ms, hash(b)).run();
+  await agePeer(12_000);
   assert.equal((await state(a, {room})).reconnecting, true);
   const sent = (await req('send', a, {room, text: 'Still here', nonce: randomUUID()}))[1].id;
   assert.equal((await state(a, {room})).peerAck, 0);
@@ -125,14 +136,14 @@ test('a brief disconnect preserves the room and unacknowledged text, then expiry
   assert.equal(back.messages[0].id, sent);
   await state(b, {room, after: sent});
   assert.equal((await state(a, {room})).peerAck, sent);
-  agePeer(46_000);
+  await agePeer(46_000);
   assert.equal((await state(a, {room})).state, 'ended');
   assert.equal((await state(b, {room})).state, 'ended');
-  assert.equal(env.db.prepare('SELECT count(*) AS n FROM messages').get().n, 0);
+  assert.equal(await env.db.prepare('SELECT count(*) AS n FROM messages').first('n'), 0);
 });
 
-test('simultaneous polls pair exactly two of three people and repeated joins keep the same room', async () => {
-  const {join, state} = fixture();
+test('simultaneous polls pair exactly two of three people and repeated joins keep the same room', async t => {
+  const {join, state} = await fixture(t);
   const keys = [token(), token(), token()];
   await Promise.all(keys.map(key => join(key)));
   const snapshots = await Promise.all(keys.map(key => state(key)));
@@ -145,8 +156,8 @@ test('simultaneous polls pair exactly two of three people and repeated joins kee
   assert.equal((await state(participant)).room, matched[0].room);
 });
 
-test('join-time cleanup preserves retry keys in active chats and expires abandoned data', async () => {
-  const {env, req, join, state} = fixture();
+test('join-time cleanup preserves retry keys in active chats and expires abandoned data', async t => {
+  const {env, req, join, state} = await fixture(t);
   const a = token(), b = token();
   await join(a);
   await join(b);
@@ -154,13 +165,178 @@ test('join-time cleanup preserves retry keys in active chats and expires abandon
   const message = {room, text: 'Keep only one copy', nonce: randomUUID()};
   const sent = (await req('send', a, message))[1].id;
   const old = Date.now() - 3_700_000;
-  env.db.prepare('UPDATE messages SET ts=?').run(old);
+  await env.db.prepare('UPDATE messages SET ts=?').bind(old).run();
   await join(token(), 'football');
   assert.equal((await req('send', a, message))[1].id, sent);
   assert.equal((await state(b, {room})).messages.length, 1);
-  env.db.prepare('UPDATE sessions SET seen=? WHERE room=?').run(old, room);
-  env.db.prepare('INSERT INTO reports VALUES(?,?,?,?,?)').run(hash(a), hash(b), randomUUID(), 'other', Date.now()-31*86400000);
+  await env.db.prepare('UPDATE sessions SET seen=? WHERE room=?').bind(old, room).run();
+  await env.db.prepare('INSERT INTO reports VALUES(?,?,?,?,?)').bind(hash(a), hash(b), randomUUID(), 'other', Date.now() - 31 * 86_400_000).run();
   await join(token(), 'casual');
-  for (const table of ['messages', 'reports']) assert.equal(env.db.prepare('SELECT count(*) AS n FROM '+table).get().n, 0);
-  assert.equal(env.db.prepare('SELECT count(*) AS n FROM sessions WHERE room=?').get(room).n, 0);
+  for (const table of ['messages', 'reports']) assert.equal(await env.db.prepare('SELECT count(*) AS n FROM ' + table).first('n'), 0);
+  assert.equal(await env.db.prepare('SELECT count(*) AS n FROM sessions WHERE room=?').bind(room).first('n'), 0);
+});
+
+
+test('the Turso adapter binds parameters and rolls back a failed batch', async t => {
+  const {env: {db}} = await fixture(t);
+  const insert = db.prepare('INSERT INTO reports VALUES (?, ?, ?, ?, ?)');
+  const data = [hash(token()), hash(token()), randomUUID(), 'spam', Date.now()];
+  const statement = insert.bind(...data);
+  await assert.rejects(db.batch([statement, insert.bind(...data)]));
+  const select = db.prepare('SELECT reason FROM reports WHERE room=?').bind(data[2]);
+  assert.equal(await select.first(), null);
+  const result = await statement.run();
+  assert.equal(result.success, true);
+  assert.equal(result.meta.changes, 1);
+  assert.deepEqual(await select.first(), {reason: 'spam'});
+  assert.equal(await select.first('reason'), 'spam');
+  assert.deepEqual((await select.all()).results, [{reason: 'spam'}]);
+  assert.deepEqual(await db.batch([]), []);
+  const other = await fixture(t);
+  await assert.rejects(other.env.db.batch([statement]), /from this database/);
+});
+
+test('the schema migration is all-or-nothing and verifies its recorded checksum', async t => {
+  const client = createClient({url: 'file::memory:'});
+  t.after(() => client.close());
+  const directory = await mkdtemp(pathJoin(tmpdir(), 'common-ground-migration-'));
+  const broken = pathJoin(directory, 'initial.sql');
+  t.after(async () => {
+    await rm(broken, {force: true});
+    await rmdir(directory);
+  });
+  await writeFile(broken, 'CREATE TABLE transient (id TEXT);\n--> statement-breakpoint\nINVALID SQL;');
+  await assert.rejects(migrate(client, pathToFileURL(broken)));
+  assert.equal((await client.execute("SELECT name FROM sqlite_schema WHERE type='table'")).rows.length, 0);
+  assert.equal(await migrate(client), true);
+  assert.equal(await migrate(client), false);
+  await assert.rejects(migrate(client, pathToFileURL(broken)), /checksum/);
+
+  const preexisting = createClient({url: 'file::memory:'});
+  t.after(() => preexisting.close());
+  await preexisting.execute('CREATE TABLE sessions (id TEXT)');
+  await preexisting.execute("INSERT INTO sessions VALUES ('existing')");
+  await assert.rejects(migrate(preexisting));
+  assert.equal((await preexisting.execute('SELECT id FROM sessions')).rows[0].id, 'existing');
+  assert.equal((await preexisting.execute("SELECT name FROM sqlite_schema WHERE name='schema_migrations'")).rows.length, 0);
+});
+
+test('separate function instances share consistent matching, delivery and room closure', async t => {
+  const clients = Array.from({length: 3}, () => createClient({url: 'file::memory:?cache=shared'}));
+  t.after(() => {
+    for (const client of clients) client.close();
+  });
+  await migrate(clients[0]);
+  const databases = clients.map(adaptDatabase);
+  const [a, b, c] = databases.map((db, index) => ({
+    key: token(),
+    ...requests(createHandler(() => db)),
+    next: requests(createHandler(() => databases[(index + 1) % databases.length])),
+  }));
+  const people = [a, b, c];
+  await Promise.all(people.map(person => person.join(person.key)));
+  const states = await Promise.all(people.map(person => person.next.state(person.key)));
+  const members = people.filter((_, index) => states[index].state === 'matched');
+  assert.equal(members.length, 2);
+  const [sender, receiver] = members;
+  const room = states.find(result => result.state === 'matched').room;
+  assert.equal(states.filter(result => result.room === room).length, 2);
+
+  const payload = {room, text: 'One copy', nonce: randomUUID()};
+  const deliveries = await Promise.all([sender.req('send', sender.key, payload), sender.next.req('send', sender.key, payload)]);
+  assert.equal(deliveries[0][0], 200);
+  assert.deepEqual(deliveries[0], deliveries[1]);
+
+  const [closed, competingSend, competingJoin] = await Promise.all([
+    receiver.req('report', receiver.key, {room, reason: 'other'}),
+    sender.next.req('send', sender.key, {...payload, nonce: randomUUID()}),
+    sender.req('join', sender.key, {topic: 'music', adult: true}),
+  ]);
+  assert.equal(closed[0], 200);
+  assert.ok([200, 409].includes(competingSend[0]));
+  assert.equal(competingJoin[0], 200);
+  assert.equal((await receiver.state(receiver.key, {room})).state, 'ended');
+  assert.equal(await databases[0].prepare('SELECT count(*) AS n FROM messages WHERE room=?').bind(room).first('n'), 0);
+  assert.equal(await databases[0].prepare('SELECT count(*) AS n FROM reports WHERE room=?').bind(room).first('n'), 1);
+});
+
+test('concurrent sends enforce the sender limit and retain accepted retry keys', async t => {
+  const {req, join, state} = await fixture(t);
+  const a = token(), b = token();
+  await join(a);
+  await join(b);
+  const {room} = await state(a);
+  const messages = Array.from({length: 12}, () => ({room, text: 'test', nonce: randomUUID()}));
+  const sent = await Promise.all(messages.map(message => req('send', a, message)));
+  assert.equal(sent.filter(([status]) => status === 200).length, 8);
+  assert.equal(sent.filter(([status]) => status === 429).length, 4);
+  const accepted = sent.findIndex(([status]) => status === 200);
+  assert.deepEqual(await req('send', a, messages[accepted]), sent[accepted]);
+  assert.equal((await state(b, {room})).messages.length, 8);
+});
+
+test('scheduled retention requires its bearer secret and prunes eligible idle records', async t => {
+  const {env: {db}} = await fixture(t);
+  const room = randomUUID();
+  const activeRoom = randomUUID();
+  const [reporter, peer, active] = [token(), token(), token()].map(hash);
+  const now = Date.now();
+  const stale = now - 3_700_000;
+  await db.batch([
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?)').bind(reporter, 'casual', stale, stale, room, 0, 0),
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?)').bind(active, 'casual', now, now, activeRoom, 0, 0),
+    db.prepare('INSERT INTO messages(room,sender,nonce,message,ts) VALUES (?, ?, ?, ?, ?)').bind(room, reporter, randomUUID(), 'idle', stale),
+    db.prepare('INSERT INTO messages(room,sender,nonce,message,ts) VALUES (?, ?, ?, ?, ?)').bind(activeRoom, active, randomUUID(), 'active', stale),
+    db.prepare('INSERT INTO reports VALUES (?, ?, ?, ?, ?)').bind(reporter, peer, room, 'spam', now - 31 * 86_400_000),
+    db.prepare('INSERT INTO reports VALUES (?, ?, ?, ?, ?)').bind(reporter, peer, activeRoom, 'spam', now),
+  ]);
+  const request = (headers, method = 'GET') => new Request(url + '/api/retention', {method, headers});
+  let connections = 0;
+  const getDatabase = () => { connections++; return db; };
+  const secret = randomBytes(32).toString('hex');
+  const handle = createHandler(getDatabase, () => secret);
+  const auth = {authorization: 'Bearer ' + secret};
+  assert.equal((await createHandler(getDatabase)(request(auth))).status, 401);
+  assert.equal((await handle(request({}))).status, 401);
+  assert.equal((await handle(request({authorization: 'Bearer ' + '0'.repeat(64)}))).status, 401);
+  assert.equal((await handle(request(auth, 'POST'))).status, 405);
+  assert.equal(connections, 0);
+  assert.equal((await handle(request(auth))).status, 200);
+  assert.equal(connections, 1);
+  for (const table of ['sessions', 'messages', 'reports']) {
+    assert.deepEqual((await db.prepare('SELECT room FROM ' + table).all()).results, [{room: activeRoom}]);
+  }
+});
+
+test('the local static build and Vercel function routing preserve security headers', async t => {
+  const server = await startLocal();
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  for (const [file, type] of [['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'], ['/phone-line.webp', 'image/webp']]) {
+    const res = await fetch(origin + file, {method: 'HEAD'});
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.get('content-type').startsWith(type));
+    assert.ok(res.headers.get('content-security-policy').includes("default-src 'none'"));
+  }
+  for (const file of ['/server/chat.js', '/drizzle/0000_initial.sql', '/.env.local']) {
+    const res = await fetch(origin + file);
+    assert.equal(res.status, 404);
+    await res.text();
+  }
+  const {default: functionEntry} = await import('./api/chat.js');
+  const action = url + '/api/chat?action=join';
+  const get = await functionEntry.fetch(new Request(action));
+  assert.equal(get.status, 405);
+  assert.equal(get.headers.get('allow'), 'POST');
+  assert.equal(get.headers.get('cache-control'), 'no-store');
+  const rejected = await functionEntry.fetch(new Request(action, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({token: token(), overflow: 'x'.repeat(4096)}),
+  }));
+  assert.equal(rejected.status, 400);
+  assert.equal((await functionEntry.fetch(new Request(url + '/api/chat?action=unknown'))).status, 404);
+  for (const databaseUrl of ['http://localhost', 'file:chat.db', 'libsql://user:pass@example.test']) {
+    assert.throws(() => createTursoClient({TURSO_DATABASE_URL: databaseUrl, TURSO_AUTH_TOKEN: 'fixture'}), /secure/);
+  }
 });

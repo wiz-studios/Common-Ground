@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const options = Array.from(document.querySelectorAll('input[name="topic"]'));
-const ideas = new Map(options.map(input => [input.value, input.dataset]));
+const topicLabels = new Map(options.map(input => [input.value, input.dataset.label]));
 const storageKey = 'common-ground.session';
 let saved;
 try { saved = JSON.parse(sessionStorage.getItem(storageKey)); } catch {}
@@ -201,8 +201,7 @@ async function poll() {
       topic = state.topic;
       room = state.room;
       remember();
-      set('tag', ideas.get(topic).label);
-      set('prompt', ideas.get(topic).prompt);
+      set('tag', topicLabels.get(topic));
       set('leave', 'Leave');
       $('empty').hidden = true;
       $('live').hidden = false;
@@ -245,10 +244,10 @@ function enter(t, previousRoom = null) {
   $('log').replaceChildren();
   $('message').value = '';
   $('send').disabled = true;
-  set('tag', ideas.get(t).label);
+  set('tag', topicLabels.get(t));
   set('state', room ? 'Reconnecting…' : 'Finding a match');
   set('emptyTitle', room ? 'Reconnecting to your chat' : 'Waiting for another person');
-  set('emptyInfo', room ? 'Checking your session…' : 'You’ll connect when someone else chooses ' + ideas.get(t).label + '.');
+  set('emptyInfo', room ? 'Checking your session…' : 'You’ll connect when someone else chooses ' + topicLabels.get(t) + '.');
   set('leave', room ? 'Leave' : 'Cancel search');
   $('emptyIcon').setAttribute('href', '#icon-signal');
   $('leave').disabled = $('report').disabled = false;
@@ -392,7 +391,7 @@ $('report').onclick = () => modal('Report & leave', el => {
   el.append(form);
 }, 'report');
 
-if (ideas.has(saved?.topic) && saved.token === token) {
+if (topicLabels.has(saved?.topic) && saved.token === token) {
   $('adult').checked = true;
   options.find(option => option.value === saved.topic).checked = true;
   enter(saved.topic, saved.room);

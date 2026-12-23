@@ -87,8 +87,7 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   const joinsBeforeDrop = joinRequests.get(b);
   await b.context().setOffline(true);
   await heading(b, 'Reconnecting…');
-  assert.equal(await a.locator('#prompt').textContent(), 'What’s a song you never skip?');
-  assert.equal(await a.getByRole('button', {name: 'Use prompt'}).count(), 0);
+  assert.equal(await a.getByText('Optional icebreaker', {exact: true}).count(), 0);
   assert.equal(await a.locator('#message').inputValue(), '');
   assert.equal(await a.locator('#log .bubble').count(), 0);
   const first = 'What’s a song you never skip on the way home?';
@@ -118,7 +117,7 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   await row(b, first).waitFor();
   assert.equal(await currentRoom(b), room);
   assert.equal(joinRequests.get(b), joinsBeforeDrop);
-  t.diagnostic('The icebreaker stayed above the thread. A sent message was acknowledged after reconnecting, and refresh resumed the same room.');
+  t.diagnostic('A sent message was acknowledged after reconnecting, and refresh resumed the same room.');
 
   const reply = 'That bass line <3';
   await send(b, reply);
@@ -211,7 +210,7 @@ async function assertPhoneLayout(page, width, label) {
     const viewport = window.visualViewport;
     const top = viewport.offsetTop;
     const bottom = top + viewport.height;
-    const contained = ['header', '.chathead', '.prompt', '#log', '#compose', 'footer'].every(selector => {
+    const contained = ['header', '.chathead', '#log', '#compose', 'footer'].every(selector => {
       const bounds = document.querySelector(selector).getBoundingClientRect();
       return bounds.top >= top - 1 && bounds.bottom <= bottom + 1
         && bounds.left >= -1 && bounds.right <= innerWidth + 1;
@@ -258,7 +257,7 @@ async function useVisualKeyboard(page, height) {
 }
 
 test('320px and 390px chat layouts keep controls visible across keyboard resizing and long threads', {timeout: 120_000}, async t => {
-  const browser = await chromium.launch({channel: process.env.CG_BROWSER_CHANNEL || undefined});
+  const browser = await chromium.launch({channel: process.env.CG_BROWSER_CHANNEL || undefined, ignoreDefaultArgs: ['--hide-scrollbars']});
   t.after(() => browser.close());
   const server = await startLocal(0, {getCountry: request => request.headers.get('x-test-country')});
   t.after(() => new Promise(done => { server.close(done); server.closeAllConnections(); }));
@@ -280,7 +279,6 @@ test('320px and 390px chat layouts keep controls visible across keyboard resizin
   for (const {page, width, height, keyboard} of phones) {
     await heading(page, 'You’re matched');
     await assertPhoneLayout(page, width, 'Short chat at ' + width + 'px');
-    assert.equal(await page.locator('.prompt #prompt').count(), 1);
     await page.locator('#message').focus();
     await page.setViewportSize({width, height: keyboard});
     await assertPhoneLayout(page, width, 'Short chat with a resized layout viewport');
@@ -299,16 +297,26 @@ test('320px and 390px chat layouts keep controls visible across keyboard resizin
     await row(page, history[7]).waitFor();
     await page.waitForFunction(() => document.querySelectorAll('#log .bubble').length === 8);
     const thread = page.getByRole('log');
-    assert.equal(await thread.getByText(await page.locator('#prompt').textContent(), {exact: true}).count(), 0);
     await assertPhoneLayout(page, width, 'Long chat at ' + width + 'px');
-    assert.equal(await thread.evaluate(el => el.scrollHeight > el.clientHeight), true);
+    const scroll = await thread.evaluate(el => ({
+      overflow: el.scrollHeight > el.clientHeight,
+      gutter: el.offsetWidth - el.clientWidth,
+      mode: getComputedStyle(el).overflowY,
+    }));
+    assert.equal(scroll.overflow, true);
+    assert.equal(scroll.mode, 'auto');
+    assert.ok(scroll.gutter > 0, 'The overflowing thread has a rendered scrollbar at ' + width + 'px.');
     await page.locator('#message').focus();
     await page.setViewportSize({width, height: keyboard});
     await assertPhoneLayout(page, width, 'Long chat with a resized layout viewport');
     await page.setViewportSize({width, height});
     await useVisualKeyboard(page, keyboard);
     await assertPhoneLayout(page, width, 'Long chat with a visual-only keyboard');
-    await thread.evaluate(el => { el.scrollTop = 0; });
+    await thread.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    assert.ok(await thread.evaluate(el => el.scrollTop > 0));
+    await thread.focus();
+    await page.keyboard.press('Home');
+    await page.waitForFunction(() => document.querySelector('#log').scrollTop === 0);
     await assertPhoneLayout(page, width, 'After scrolling the thread to the oldest message');
     await page.getByRole('button', {name: 'Safety & privacy'}).click();
     const safety = page.getByRole('dialog', {name: 'Safety & privacy'});
@@ -325,7 +333,6 @@ test('320px and 390px chat layouts keep controls visible across keyboard resizin
   for (const {page} of phones) {
     await heading(page, 'Chat ended');
     assert.equal(await page.locator('#peerFlag').isVisible(), false);
-    assert.equal(await page.locator('.prompt').isVisible(), false);
     await useVisualKeyboard(page, null);
     await page.getByRole('button', {name: 'Find another match'}).click();
   }

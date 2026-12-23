@@ -6,9 +6,9 @@ const output = new URL('./dist/', import.meta.url);
 const source = new URL('./worker/', import.meta.url);
 const template = await readFile(new URL('index.html', source), 'utf8');
 
-const options = topicChoices.map(({value,label,description,prompt},index) => `
+const options = topicChoices.map(({value,label,description},index) => `
  <label class="topic">
-  <input type="radio" name="topic" value="${value}" data-label="${label}" data-prompt="${prompt}" ${index===0?'checked':''}>
+  <input type="radio" name="topic" value="${value}" data-label="${label}" ${index===0?'checked':''}>
   <span class="topic-card">
    <span class="topic-icon ${value}"><svg class="icon" aria-hidden="true"><use href="#icon-${value}"></use></svg></span>
    <span class="topic-copy"><strong>${label}</strong><span>${description}</span></span>

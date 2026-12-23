@@ -1,6 +1,6 @@
 # Common Ground
 
-Common Ground is an anonymous, one-to-one text chat for adults. Choose **Just Chatting**, **Music**, or **Football**, confirm you’re 18 or older, and wait for someone who chose the same topic. Each pair gets an optional icebreaker above the conversation. Chat starts without a profile. When available, a country flag appears beside the topic in a matched chat.
+Common Ground is an anonymous, one-to-one text chat for adults. Choose **Just Chatting**, **Music**, or **Football**, confirm you’re 18 or older, and wait for someone who chose the same topic. Chat starts without a profile. When available, a country flag appears beside the topic in a matched chat.
 
 ## Run locally
 
@@ -64,7 +64,7 @@ The one-hour and 30-day thresholds determine when records are eligible for delet
 
 `npm test` exercises the libSQL adapter and the production request handler using local SQLite. It covers matching and competing requests through separate database clients, reconnection, retry deduplication, room access, report closure, body and rate limits, scheduled retention authorization, static serving, default flag visibility and unknown-country handling, and migration upgrades and rollback.
 
-The browser suite covers topic selection, waiting and cancel, the icebreaker hint, acknowledgment timing, a lost send response, refresh recovery, reconnection, isolation from unrelated visitors, leave, and reporting. At 320px and 390px it simulates both layout viewport and visual viewport keyboard resizing, checks the composer and footer, and verifies internal scrolling with a long conversation.
+The browser suite covers topic selection, waiting and cancel, acknowledgment timing, a lost send response, refresh recovery, reconnection, isolation from unrelated visitors, leave, and reporting. At 320px and 390px it simulates both layout viewport and visual viewport keyboard resizing, checks the composer and footer, and verifies the internal message scrollbar with a long conversation.
 
 ```sh
 npx playwright install chromium

@@ -29,7 +29,7 @@ export async function moderation(request, db) {
     db.prepare(onlineSQL).bind(now - grace).first(),
     db.prepare(`WITH chats AS (
         SELECT started,wait_ms,COALESCE(finished,
-          (SELECT MIN(seen)+? FROM sessions WHERE room=chat_metrics.room HAVING MIN(seen)<=?)
+          (SELECT MIN(seen)+? FROM sessions WHERE room=chat_metrics.room GROUP BY room HAVING MIN(seen)<=?)
         ) AS ended FROM chat_metrics WHERE started>=?
       ) SELECT COUNT(*) AS matches,ROUND(AVG(wait_ms)/2) AS averageWaitMs,
       ROUND(AVG(MAX(0,ended-started))) AS averageDurationMs FROM chats`)

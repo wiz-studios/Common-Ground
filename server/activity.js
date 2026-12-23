@@ -25,7 +25,7 @@ export function pair(query, id, now, room) {
     id, cutoff, cutoff, now - reportLifetime, room, id),
     // Only the winning, newly allocated room can have two rows here.
     query(`INSERT INTO chat_metrics(room,started,wait_ms)
-      SELECT ?,?,SUM(MAX(0,?-queued)) FROM sessions WHERE room=? HAVING COUNT(*)=2`,
+      SELECT ?,?,SUM(MAX(0,?-queued)) FROM sessions WHERE room=? GROUP BY room HAVING COUNT(*)=2`,
     room, now, now, room),
     query(onlineSQL, cutoff),
     query(`SELECT p.topic ${eligible} AND p.topic<>me.topic

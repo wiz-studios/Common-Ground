@@ -27,7 +27,7 @@ await Promise.all([
   ...Array.from(flagCodes, code =>
     copyFile(new URL('flags/4x3/' + code + '.svg', flagPackage), new URL(code + '.svg', flags))
   ),
-  ...['app.js', 'style.css', 'phone-line.webp'].map(file =>
+  ...['app.js', 'style.css', 'phone-line.webp', 'moderation.html', 'moderation.js', 'moderation.css'].map(file =>
     copyFile(new URL(file, source), new URL(file, output))
   ),
 ]);

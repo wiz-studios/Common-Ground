@@ -6,7 +6,7 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/api/:action(join|state|send|leave|report|retention)",
+      "source": "/api/:action(join|state|send|leave|report|block|online|moderation|retention)",
       "destination": "/api/chat?action=:action"
     }
   ],

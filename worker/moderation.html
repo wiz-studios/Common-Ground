@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Moderation · Common Ground</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/moderation.css">
+  <script src="/moderation.js" defer></script>
+</head>
+<body class="moderation">
+  <header>
+    <a class="brand" href="/">Common Ground</a>
+    <button class="ghost" id="logout" hidden>Sign out</button>
+  </header>
+  <main>
+    <h1>Moderation</h1>
+    <form id="signin">
+      <label for="key">Moderator access key</label>
+      <div class="controls">
+        <input id="key" type="password" required autocomplete="off" spellcheck="false">
+        <button class="primary">Sign in</button>
+      </div>
+      <p>Access ends when you sign out or reload this page.</p>
+    </form>
+    <p id="notice" role="status"></p>
+    <div id="panel" hidden>
+      <div class="section-title">
+        <h2>Chat activity</h2>
+        <button class="ghost" id="refresh">Refresh</button>
+      </div>
+      <dl>
+        <div><dt>Online now</dt><dd id="onlineNow"></dd></div>
+        <div><dt>Matches</dt><dd id="matches"></dd></div>
+        <div><dt>Average wait</dt><dd id="wait"></dd></div>
+        <div><dt>Average chat</dt><dd id="duration"></dd></div>
+      </dl>
+      <p>Online counts browsers searching or chatting in the last 45 seconds. Other figures cover matches started in the past seven days. Wait time is per matched participant. Duration includes only ended chats.</p>
+      <div class="section-title">
+        <h2>Reports</h2>
+        <select id="queue" aria-label="Review status">
+          <option value="open">Needs review</option>
+          <option value="reviewed">Reviewed</option>
+        </select>
+      </div>
+      <p>Past 30 days. Times are local. Reports contain no messages. Reviewing a report leaves the block in place.</p>
+      <ul id="reports" aria-label="Reports"></ul>
+      <p id="emptyQueue" hidden></p>
+      <nav aria-label="Report pages" hidden>
+        <button class="ghost" id="previous">Previous</button>
+        <span id="page"></span>
+        <button class="ghost" id="next">Next</button>
+      </nav>
+    </div>
+  </main>
+</body>
+</html>

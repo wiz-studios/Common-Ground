@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {startLocal} from './local.mjs';
@@ -31,6 +32,7 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
     const context = await browser.newContext({viewport: {width, height}, isMobile: true, hasTouch: true});
     const page = await context.newPage();
     page.setDefaultTimeout(14_000);
+    page.setDefaultNavigationTimeout(30_000);
     return page;
   }));
   const [a, b, c] = pages;
@@ -42,11 +44,11 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
     page.on('request', r => {
       if (r.url().endsWith('/api/join')) joinRequests.set(page, joinRequests.get(page) + 1);
     });
-    await page.goto(url);
+    await page.goto(url, {waitUntil: 'domcontentloaded'});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(await page.locator('.topic-copy strong').allTextContents(), ['Just Chatting', 'Music', 'Football']);
   }
-  assert.equal((await a.locator('footer').innerText()).trim(), 'Adults only (18+)\nHow it works');
+  assert.match(await a.locator('footer').innerText(), /Adults only.*Share.*How it works/s);
   const help = a.getByRole('button', {name: 'How it works', exact: true});
   await help.click();
   await a.getByRole('dialog', {name: 'How it works'}).waitFor();
@@ -206,6 +208,11 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
 
 
 async function assertPhoneLayout(page, width, label) {
+  // Resize and visualViewport events are dispatched on the next render frame.
+  await page.waitForFunction(() => {
+    const height = parseFloat(document.documentElement.style.getPropertyValue('--chat-height'));
+    return Math.abs(height - window.visualViewport.height) < 1;
+  }, null, {timeout: 2500});
   const layout = await page.evaluate(() => {
     const viewport = window.visualViewport;
     const top = viewport.offsetTop;
@@ -215,12 +222,16 @@ async function assertPhoneLayout(page, width, label) {
       return bounds.top >= top - 1 && bounds.bottom <= bottom + 1
         && bounds.left >= -1 && bounds.right <= innerWidth + 1;
     });
-    const targets = ['#safety', '#report', '#leave', '#message', '#send', '#help'].map(selector => {
+    const targets = ['#safety', '#block', '#report', '#leave', '#message', '#send', '#help'].map(selector => {
       const {width, height} = document.querySelector(selector).getBoundingClientRect();
       return [width, height];
     });
     return {
       contained,
+      bounds: ['header', '.chathead', '#log', '#compose', 'footer'].map(selector => {
+        const rect = document.querySelector(selector).getBoundingClientRect();
+        return [selector, rect.left, rect.top, rect.right, rect.bottom];
+      }),
       targets,
       viewportWidth: innerWidth,
       verticalOverflow: document.scrollingElement.scrollHeight > innerHeight + 1 || scrollY !== 0,
@@ -229,7 +240,7 @@ async function assertPhoneLayout(page, width, label) {
     };
   });
   assert.equal(layout.viewportWidth, width, label);
-  assert.equal(layout.contained, true, label + ' fits within the visible viewport');
+  assert.equal(layout.contained, true, label + ' fits within the visible viewport ' + JSON.stringify(layout.bounds));
   assert.equal(layout.verticalOverflow, false, label + ' has no page scrolling');
   assert.equal(layout.horizontalOverflow, false, label + ' has no horizontal overflow');
   assert.ok(layout.threadHeight >= 40, label + ' keeps room for the conversation (' + layout.threadHeight + 'px)');
@@ -271,7 +282,8 @@ test('320px and 390px chat layouts keep controls visible across keyboard resizin
       extraHTTPHeaders: phone.width === 390 ? {'x-test-country': 'KE'} : {},
     });
     phone.page.setDefaultTimeout(14_000);
-    await phone.page.goto(url);
+    phone.page.setDefaultNavigationTimeout(30_000);
+    await phone.page.goto(url, {waitUntil: 'domcontentloaded'});
     await choose(phone.page, 'Just Chatting');
   }
   const [{page: a}, {page: b}] = phones;
@@ -344,4 +356,92 @@ test('320px and 390px chat layouts keep controls visible across keyboard resizin
   await report.getByRole('button', {name: 'Submit report & leave'}).click();
   for (const {page} of phones) await heading(page, 'Chat ended');
   await b.getByText('Report recorded.', {exact: false}).waitFor();
+});
+
+test('lobby sharing, choosing an available topic, typing, blocking and moderator review work end to end', {timeout: 120_000}, async t => {
+  const browser = await chromium.launch({channel: process.env.CG_BROWSER_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const secret = randomBytes(32).toString('hex');
+  const server = await startLocal(0, {getModeratorSecret: () => secret});
+  t.after(() => new Promise(done => { server.close(done); server.closeAllConnections(); }));
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const [a, b] = await Promise.all([320,390].map(async width => {
+    const context = await browser.newContext({viewport: {width, height: width === 320 ? 568 : 844}, isMobile: true, hasTouch: true});
+    const page = await context.newPage();
+    page.setDefaultTimeout(20000);
+    await page.goto(url + '/?test=private#room', {waitUntil: 'domcontentloaded'});
+    await page.locator('#online').waitFor();
+    assert.equal(await page.locator('#online').textContent(), '0 online');
+    assert.ok(await page.evaluate(() => document.scrollingElement.scrollHeight <= innerHeight + 1 &&
+      document.scrollingElement.scrollWidth <= innerWidth));
+    return page;
+  }));
+  await a.evaluate(() => Object.defineProperty(navigator, 'share', {value: async data => { window.shared = data; }}));
+  await a.getByRole('button', {name: 'Share Common Ground'}).click();
+  assert.equal(await a.evaluate(() => window.shared.url), url + '/');
+  await b.evaluate(() => {
+    Object.defineProperty(navigator, 'share', {value: undefined});
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text; }}});
+  });
+  await b.locator('#share').click();
+  assert.equal(await b.evaluate(() => window.copied), url + '/');
+  await choose(a, 'Music');
+  await choose(b, 'Football');
+  await a.getByText('Someone is waiting in Football.', {exact: false}).waitFor();
+  assert.equal(await a.locator('#queueCount').textContent(), '2 online');
+  await a.getByRole('button', {name: 'Try Football'}).click();
+  for (const page of [a,b]) await heading(page, 'You’re matched');
+  assert.equal(await a.locator('#tag').textContent(), 'Football');
+  const request = a.waitForRequest(r => r.url().endsWith('/api/state') && r.postDataJSON().typing);
+  await a.fill('#message', 'private draft');
+  assert.ok(!(await request).postData().includes('private draft'));
+  await heading(b, 'Typing…');
+  assert.equal(await b.locator('#log').innerText(), '');
+  await a.locator('#send').click();
+  await row(b, 'private draft').waitFor();
+  await heading(b, 'You’re matched');
+  await receipt(a, 'private draft', 'Delivered');
+  for (const page of [a, b]) assert.equal(await page.locator('#log time').count(), 0);
+  assert.equal(await row(b, 'private draft').innerText(), 'private draft');
+  assert.deepEqual((await row(a, 'private draft').innerText()).split(/\s+/), ['private', 'draft', 'Delivered']);
+  await a.locator('#block').click();
+  await a.getByRole('button', {name: 'Block & leave'}).click();
+  for (const page of [a,b]) await heading(page, 'Chat ended');
+  await a.getByText('Match blocked.', {exact: false}).waitFor();
+  const fresh = await a.context().newPage();
+  await fresh.goto(url, {waitUntil: 'domcontentloaded'});
+  await choose(fresh, 'Football');
+  await b.locator('#again').click();
+  for (const p of [fresh,b]) assert.equal((await nextState(p)).state, 'waiting');
+  await fresh.locator('#leave').click();
+  const c = await browser.newPage();
+  await c.goto(url);
+  await choose(c, 'Football');
+  await heading(b, 'You’re matched');
+  await b.locator('#report').click();
+  await b.selectOption('#reason', 'spam');
+  await b.locator('#infoBody .primary').click();
+  await heading(b, 'Chat ended');
+
+  const admin = await browser.newPage({viewport: {width: 320, height: 680}});
+  await admin.goto(url + '/moderation.html');
+  await admin.fill('#key', 'invalid');
+  await admin.click('#signin button');
+  await admin.getByText('Access denied.', {exact: false}).waitFor();
+  assert.equal(await admin.locator('#panel').isVisible(), false);
+  await admin.fill('#key', secret);
+  await admin.click('#signin button');
+  await admin.getByText('Spam or scam').waitFor();
+  assert.equal(await admin.locator('#matches').innerText(), '2');
+  assert.equal(await admin.locator('#reports li').count(), 1);
+  assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal(await admin.evaluate(() => sessionStorage.length + localStorage.length), 0);
+  await admin.getByRole('button', {name: 'Mark reviewed'}).click();
+  await admin.getByText('No reports need review.').waitFor();
+  await admin.selectOption('#queue', 'reviewed');
+  await admin.getByRole('button', {name: 'Reopen'}).click();
+  await admin.getByText('No reviewed reports.').waitFor();
+  await admin.click('#logout');
+  assert.equal(await admin.locator('#reports li').count(), 0);
+  assert.equal(await admin.locator('#key').inputValue(), '');
 });

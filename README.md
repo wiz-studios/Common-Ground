@@ -15,13 +15,13 @@ npm start
 
 Open [Common Ground on loopback](http://127.0.0.1:8787) in a regular browser window and a separate private window. Choose the same topic in both. The local server listens on `127.0.0.1` and starts with an empty SQLite database. It uses the same request handler, SQL schema, and libSQL adapter as production. It needs no cloud credentials. The country flag stays hidden when Vercel country information is unavailable.
 
-Vercel serves the generated lobby, script, stylesheet, illustration, and flags from `dist/`. Its Node.js function at `api/chat.js` handles the existing `/api/join`, `/api/state`, `/api/send`, `/api/leave`, and `/api/report` routes. It opens a TLS connection to Turso and uses atomic write batches for matching, message delivery, room closure, and retention.
+Vercel serves the generated lobby, script, stylesheet, illustration, and flags from `dist/`. Its Node.js function at `api/chat.js` handles the existing `/api/join`, `/api/state`, `/api/send`, `/api/leave`, `/api/report`, `/api/block`, `/api/online` and `/api/moderation` routes. It opens a TLS connection to Turso and uses atomic write batches for matching, message delivery, room closure, and retention.
 
 ## Deploy to Vercel and Turso
 
 1. Use a dedicated Turso database for each environment. Take a protected backup first if the target already holds data. A fresh database is expected for the initial migration. If the old D1 database contains reports that still need to be retained, plan and verify their secure transfer before switching traffic. The schema command applies the SQLite migrations. A D1 data transfer is a separate operation. Active rooms should be drained before cutover.
 2. In a trusted terminal, set `TURSO_DATABASE_URL` to the target database’s `libsql://` URL and `TURSO_AUTH_TOKEN` to a database-scoped token with the permissions to apply schema changes. Use a secret manager or the ignored `.env.local` file. Keep the file out of backups or sync locations that are accessible to others. Avoid putting secrets in the command line, build logs, or Git.
-3. Run `npm ci` and `npm run db:migrate` before deploying a release that changes the schema. This runs separately from builds and function startup. It checks the recorded checksums and applies pending migrations in one transaction. Existing installations retain their [original schema](drizzle/0000_initial.sql) and receive the [compatible country column](drizzle/0001_session_country.sql). An error rolls back the pending migrations. If the target contains an untracked copy of the schema, reconcile it before retrying. Revoke migration credentials after use where practical.
+3. Run `npm ci` and `npm run db:migrate` before deploying a release that changes the schema. This runs separately from builds and function startup. It checks the recorded checksums and applies pending migrations in one transaction. Existing installations retain their [original schema](drizzle/0000_initial.sql) and receive the [country column](drizzle/0001_session_country.sql) and [chat activity migration](drizzle/0002_chat_activity.sql). An error rolls back the pending migrations. If the target contains an untracked copy of the schema, reconcile it before retrying. Revoke migration credentials after use where practical.
 4. Import this repository in Vercel with the repository root as the root directory, the **Other** framework preset, and Node.js 24. The committed [Vercel configuration](vercel.json) sets the build command and output directory. In the Vercel project, configure the following server-only environment variables and scope them to the intended deployment environment.
 
    | Variable | Value |
@@ -29,12 +29,17 @@ Vercel serves the generated lobby, script, stylesheet, illustration, and flags f
    | `TURSO_DATABASE_URL` | URL of the dedicated Turso database for this environment. |
    | `TURSO_AUTH_TOKEN` | Separate database-scoped runtime token allowing the app’s reads and writes. |
    | `CRON_SECRET` | Independently generated random secret with at least 32 alphanumeric characters for scheduled retention. |
+   | `MODERATOR_SECRET` | Dedicated random moderator key (at least 32 characters). Set as sensitive for production. Keep it separate from the cron and database secrets. |
 
 5. Deploy a preview against its own database. Verify the lobby, matching two isolated browsers, text delivery, refresh and reconnect, leave, and reporting. Verify that an unauthenticated `GET /api/retention` returns 401. Before public cutover, confirm the production configuration and check that the first scheduled retention invocation returns 200. Vercel invokes the retention route daily in production, with the schedule set to **03:00 UTC**. Review the provider plan’s permitted use and limits when choosing the hosting accounts. [Vercel cron configuration](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs)
 
 ## Matching and messages
 
-While alone in a topic, a visitor stays in the waiting view and can cancel. Two eligible sessions are assigned to a room together. Room access requires the session key of one of those participants. Leave ends the room for both participants. Report records a reason, ends the room, and removes the messages in one database transaction. The other browser learns that the chat ended on its next poll.
+The online count covers distinct browsers searching or chatting in the past 45 seconds. It excludes lobby visitors. Waiting visitors can cancel or choose another topic. Suggestions prioritize eligible people already waiting elsewhere. Sharing sends only the lobby URL.
+
+A typing indicator uses a short-lived signal in the normal poll, without sending drafts. Message timestamps remain internal. Outgoing bubbles show delivery status. A browser can make 12 searches per minute and send eight new messages per ten seconds across tabs. A fourth identical message within 30 seconds in the same room is rejected. Retries use the original nonce.
+
+Block ends a chat without filing a report. Both actions prevent rematching the same two browsers for 30 days. Clearing browser storage, changing browsers or rotating anonymous identifiers can bypass this protection. Two eligible sessions are assigned to a room together. Room access requires the session key of one of those participants. Leave ends the room for both participants. Report records a reason, ends the room, and removes the messages in one database transaction. The other browser learns that the chat ended on its next poll.
 
 | Outgoing status | What happened |
 | --- | --- |
@@ -55,6 +60,8 @@ The app uses Vercel’s IP-derived country code to show a flag to each matched p
 | --- | --- |
 | Browser session | A random key in tab session storage and the active topic and room for recovery. Message text stays in page memory. |
 | Server session | A hash of the key, topic, queue and last-seen times, room membership, end flag, and acknowledgment cursor. A session with an available country estimate stores its country code until it ends. Joins and scheduled cleanup remove sessions idle for more than one hour. |
+| Browser key | A random local storage key is renewed on join and replaced after 30 days of inactivity. The server stores its hash for matching and rate limits. When storage is unavailable the tab key is used as a fallback. |
+| Safety and usage | Block pairs and completed match timings are eligible for removal after 30 days. Rate counters are eligible after one minute. Typing signals expire after 3.5 seconds. |
 | Messages | Text, sender hash, room ID, message ID, retry key, and time. Leave, report, and detected room expiry delete the room’s messages. Joins and scheduled cleanup also remove abandoned messages older than one hour. Active rooms keep retry keys for the life of the room. |
 | Reports | Reason, both session hashes, room ID, and time. Report records contain no transcript. The two session keys cannot match again while the report is retained. Joins and scheduled cleanup remove reports older than 30 days. |
 
@@ -79,6 +86,10 @@ $env:CG_BROWSER_CHANNEL = 'msedge'
 npm run test:browser
 ```
 
+## Moderator dashboard
+
+Open `/moderation.html` and enter the dedicated moderator key. The page keeps the key in memory until sign-out or reload. The API refuses access without a configured key. Reviewers can mark reports reviewed or reopen them. This does not remove a block. The dashboard includes current online browsers, successful matches in the past seven days, mean wait per matched participant, and average duration of completed chats started during that period. No transcript is included. For local use supply a separate test key as `MODERATOR_SECRET` when starting the server.
+
 ## Review safety reports
 
 Designated operators can review the 100 newest reports within the 30-day retention window using a trusted terminal. Set the target with `TURSO_DATABASE_URL` and use `TURSO_REPORT_REVIEW_TOKEN` with read access limited to the reports table. Keep the token in the operator’s secret store or their ignored local environment file. Issue these credentials separately from the deployment and migration tokens. Turso supports a short-lived, table-scoped token through its CLI.
@@ -101,7 +112,7 @@ The command shows the report ID, time, and selected reason. Suspected underage p
 
 - Decide whether enrollment is open or invite-only. For invite-only enrollment, enforce admission, expiry, and revocation on the server.
 - Assign a report reviewer and backup, agree how often to review reports and who handles escalations, and provide a monitored safety contact. Document who can access database records, logs, and backups and how long those are kept.
-- Confirm the age-assurance and privacy obligations for the intended audience before public promotion. The current age check is self-attestation. Add abuse controls that survive session rotation. The current chat limits are 500 characters per message, eight new messages per sender in ten seconds, and 400 messages per room.
+- Confirm the age-assurance and privacy obligations for the intended audience before public promotion. The current age check is self-attestation. Review abuse patterns that survive browser key rotation. The current chat limits are 500 characters per message, eight new messages per sender in ten seconds, and 400 messages per room.
 - Verify the scheduled retention run in Vercel. Test on physical iOS and Android devices with keyboard use, sleep and wake, and network changes.
 - Verify the country flag on a Vercel preview with two independent sessions. The app shows an available country flag only to the matched partner.
 

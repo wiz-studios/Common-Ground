@@ -67,7 +67,7 @@ test('two people match, delivery is explicit, unrelated sessions stay isolated, 
   assert.equal((await req('leave', c, {room}))[0], 409);
 
   const received = await state(b, {room, after: 0});
-  assert.deepEqual(received.messages, [{id: sent, text: message.text, mine: false, nonce: null}]);
+  assert.deepEqual(received.messages, [{id: sent, ts: received.messages[0].ts, text: message.text, mine: false, nonce: null}]);
   assert.equal((await state(a, {room})).peerAck, 0);
   await state(b, {room, after: sent + 100});
   assert.equal((await state(a, {room})).peerAck, 0);
@@ -101,7 +101,7 @@ test('available country flags are shown by default only to the match', async t =
   });
 
   assert.equal((await join(a, 'music', {country: 'US'}, 'ke'))[0], 200);
-  assert.deepEqual(await state(a), {state: 'waiting'});
+  assert.deepEqual(await state(a), {state: 'waiting', topic: 'music', online: 1, suggestion: null});
   assert.equal((await join(b, 'music', {}, 'UG'))[0], 200);
   const match = await state(a);
   assert.equal(match.state, 'matched');
@@ -213,7 +213,7 @@ test('join-time cleanup preserves retry keys in active chats and expires abandon
   assert.equal((await req('send', a, message))[1].id, sent);
   assert.equal((await state(b, {room})).messages.length, 1);
   await env.db.prepare('UPDATE sessions SET seen=? WHERE room=?').bind(old, room).run();
-  await env.db.prepare('INSERT INTO reports VALUES(?,?,?,?,?)').bind(hash(a), hash(b), randomUUID(), 'other', Date.now() - 31 * 86_400_000).run();
+  await env.db.prepare('INSERT INTO reports(reporter,peer,room,reason,ts) VALUES(?,?,?,?,?)').bind(hash(a), hash(b), randomUUID(), 'other', Date.now() - 31 * 86_400_000).run();
   await join(token(), 'casual');
   for (const table of ['messages', 'reports']) assert.equal(await env.db.prepare('SELECT count(*) AS n FROM ' + table).first('n'), 0);
   assert.equal(await env.db.prepare('SELECT count(*) AS n FROM sessions WHERE room=?').bind(room).first('n'), 0);
@@ -222,7 +222,7 @@ test('join-time cleanup preserves retry keys in active chats and expires abandon
 
 test('the Turso adapter binds parameters and rolls back a failed batch', async t => {
   const {env: {db}} = await fixture(t);
-  const insert = db.prepare('INSERT INTO reports VALUES (?, ?, ?, ?, ?)');
+  const insert = db.prepare('INSERT INTO reports(reporter,peer,room,reason,ts) VALUES (?, ?, ?, ?, ?)');
   const data = [hash(token()), hash(token()), randomUUID(), 'spam', Date.now()];
   const statement = insert.bind(...data);
   await assert.rejects(db.batch([statement, insert.bind(...data)]));
@@ -330,7 +330,7 @@ test('concurrent sends enforce the sender limit and retain accepted retry keys',
   await join(a);
   await join(b);
   const {room} = await state(a);
-  const messages = Array.from({length: 12}, () => ({room, text: 'test', nonce: randomUUID()}));
+  const messages = Array.from({length: 12}, (_, index) => ({room, text: 'test ' + index, nonce: randomUUID()}));
   const sent = await Promise.all(messages.map(message => req('send', a, message)));
   assert.equal(sent.filter(([status]) => status === 200).length, 8);
   assert.equal(sent.filter(([status]) => status === 429).length, 4);
@@ -351,8 +351,8 @@ test('scheduled retention requires its bearer secret and prunes eligible idle re
     db.prepare('INSERT INTO sessions(id,topic,seen,queued,room,ended,ack) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(active, 'casual', now, now, activeRoom, 0, 0),
     db.prepare('INSERT INTO messages(room,sender,nonce,message,ts) VALUES (?, ?, ?, ?, ?)').bind(room, reporter, randomUUID(), 'idle', stale),
     db.prepare('INSERT INTO messages(room,sender,nonce,message,ts) VALUES (?, ?, ?, ?, ?)').bind(activeRoom, active, randomUUID(), 'active', stale),
-    db.prepare('INSERT INTO reports VALUES (?, ?, ?, ?, ?)').bind(reporter, peer, room, 'spam', now - 31 * 86_400_000),
-    db.prepare('INSERT INTO reports VALUES (?, ?, ?, ?, ?)').bind(reporter, peer, activeRoom, 'spam', now),
+    db.prepare('INSERT INTO reports(reporter,peer,room,reason,ts) VALUES (?, ?, ?, ?, ?)').bind(reporter, peer, room, 'spam', now - 31 * 86_400_000),
+    db.prepare('INSERT INTO reports(reporter,peer,room,reason,ts) VALUES (?, ?, ?, ?, ?)').bind(reporter, peer, activeRoom, 'spam', now),
   ]);
   const request = (headers, method = 'GET') => new Request(url + '/api/retention', {method, headers});
   let connections = 0;
@@ -403,4 +403,151 @@ test('the local static build and Vercel function routing preserve security heade
   for (const databaseUrl of ['http://localhost', 'file:chat.db', 'libsql://user:pass@example.test']) {
     assert.throws(() => createTursoClient({TURSO_DATABASE_URL: databaseUrl, TURSO_AUTH_TOKEN: 'fixture'}), /secure/);
   }
+});
+
+test('only eligible browsers contribute suggestions, switching topic is explicit, and blocks survive fresh tabs', async t => {
+  const {env: {db}, req, state} = await fixture(t);
+  const handle = createHandler(() => db);
+  const online = async () => (await handle(new Request(url + '/api/online'))).json();
+  const [x, y] = [token(), token()];
+  const search = async (key, browser, topic) => {
+    assert.equal((await req('join', key, {browser, topic, adult: true}))[0], 200);
+  };
+  const a = token(), b = token(), c = token();
+  assert.deepEqual(await online(), {online: 0});
+  await search(a, x, 'music');
+  await search(c, x, 'music');
+  assert.deepEqual(await state(a), {state: 'waiting', topic: 'music', online: 1, suggestion: null});
+  await req('leave', c);
+  await search(b, y, 'football');
+  assert.deepEqual(await state(a), {state: 'waiting', topic: 'music', online: 2, suggestion: 'football'});
+  await search(a, x, 'football');
+  const {room} = await state(a);
+  assert.ok(room);
+  assert.equal((await req('join', b, {browser: y, topic: 'music', adult: true}))[0], 409);
+  assert.equal((await state(b)).room, room);
+  assert.equal((await req('block', c, {room}))[0], 409);
+  assert.equal((await req('block', a))[0], 409);
+  await req('send', a, {room, text: 'hello', nonce: randomUUID()});
+  assert.equal((await req('block', b, {room}))[0], 200);
+  assert.equal((await state(a, {room})).state, 'ended');
+  for (const table of ['reports', 'messages']) {
+    assert.equal(await db.prepare('SELECT count(*) AS n FROM ' + table).first('n'), 0);
+  }
+  assert.deepEqual(await online(), {online: 0});
+  const d = token(), e = token();
+  await search(d, x, 'music');
+  await search(e, y, 'football');
+  assert.equal((await state(d)).suggestion, null);
+  await search(e, y, 'music');
+  for (const id of [d, e]) assert.equal((await state(id)).state, 'waiting');
+  await db.prepare('UPDATE sessions SET seen=?').bind(Date.now() - 46000).run();
+  assert.deepEqual(await online(), {online: 0});
+  await db.prepare('UPDATE blocks SET ts=0').run();
+  await search(d, x, 'music');
+  await search(e, y, 'music');
+  assert.equal((await state(d)).state, 'matched');
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM blocks').first('n'), 0);
+});
+
+test('typing is scoped to the live room, expires, clears on send, and message timestamps survive retries', async t => {
+  const {env: {db}, join, state, req} = await fixture(t);
+  const a = token(), b = token(), outsider = token();
+  await join(a);
+  await join(b);
+  const {room} = await state(b);
+  await state(a, {room, typing: true});
+  assert.equal((await state(b, {room})).typing, true);
+  assert.equal((await state(outsider, {room})).typing, undefined);
+  await db.prepare('UPDATE sessions SET typing_until=1').run();
+  assert.equal((await state(b, {room})).typing, false);
+  await state(a, {room, typing: true});
+  const payload = {room, text: 'Good morning', nonce: randomUUID()};
+  const start = Date.now();
+  const [status, sent] = await req('send', a, payload);
+  assert.equal(status, 200);
+  assert.ok(sent.ts >= start && sent.ts <= Date.now());
+  const seen = await state(b, {room});
+  assert.equal(seen.typing, false);
+  assert.equal(seen.messages[0].ts, sent.ts);
+  assert.deepEqual((await req('send', a, payload))[1], sent);
+});
+
+test('duplicate, cross-room and search flood limits leave retries idempotent', async t => {
+  const {req, join, state} = await fixture(t);
+  const browser = token();
+  const search = key => req('join', key, {topic: 'music', adult: true, browser});
+  const a = token(), b = token();
+  await search(a);
+  await join(b);
+  const {room} = await state(a);
+  const repeated = {text: 'Same link', room, nonce: randomUUID()};
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await req('send', a, i ? {...repeated, nonce: randomUUID()} : repeated))[0], 200);
+  }
+  assert.equal((await req('send', a, {...repeated, text: ' SAME LINK ', nonce: randomUUID()}))[0], 429);
+  assert.equal((await req('send', a, repeated))[0], 200);
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await req('send', a, {room, text: 'Another ' + i, nonce: randomUUID()}))[0], 200);
+  }
+  await req('leave', a, {room});
+  const fresh = token();
+  await search(fresh);
+  await join(b);
+  const second = await state(fresh);
+  assert.equal((await req('send', fresh, {room: second.room, text: 'New tab', nonce: randomUUID()}))[0], 429);
+  for (let i = 0; i < 10; i++) assert.equal((await search(token()))[0], 200);
+  const rejected = token();
+  assert.equal((await search(rejected))[0], 429);
+  assert.equal((await state(rejected)).state, 'ended');
+});
+
+test('moderation requires a dedicated key, limits data, measures matches once, and supports review and reopening', async t => {
+  const {env: {db}, req, join, state} = await fixture(t);
+  const cron = token(), secret = token();
+  let connections = 0;
+  const handler = key => createHandler(() => { connections++; return db; }, () => cron, undefined, () => key);
+  const call = (auth, payload, path = '/api/moderation', access = secret, origin = url) => handler(access)(new Request(url + path, {
+    method: payload ? 'POST' : 'GET',
+    headers: {authorization: 'Bearer ' + auth, origin, 'content-type': 'application/json'},
+    body: payload ? JSON.stringify(payload) : undefined,
+  }));
+  for (const key of [cron, '', token()]) assert.equal((await call(key)).status, 401);
+  for (const key of [null, cron, 'short']) assert.equal((await call(key, null, '/api/moderation', key)).status, 401);
+  assert.equal((await call(secret, {}, '/api/moderation', secret, 'https://other.test')).status, 401);
+  assert.equal(connections, 0);
+  const a = token(), b = token();
+  await join(a);
+  await join(b);
+  await db.prepare('UPDATE sessions SET queued=queued-2000').run();
+  const {room} = await state(a);
+  await state(a);
+  await state(b);
+  const live = await (await call(secret, null, '/api/chat?action=moderation')).json();
+  assert.equal(live.metrics.online, 2);
+  assert.equal(live.metrics.matches, 1);
+  assert.ok(live.metrics.averageWaitMs >= 2000);
+  assert.equal(live.metrics.averageDurationMs, null);
+  await db.prepare('UPDATE chat_metrics SET started=started-6000').run();
+  await req('send', a, {room, text: 'Private text', nonce: randomUUID()});
+  await req('report', b, {room, reason: 'harassment'});
+  const res = await call(secret);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const closed = await res.json();
+  assert.equal(closed.metrics.online, 0);
+  assert.ok(closed.metrics.averageDurationMs >= 6000);
+  assert.equal(closed.reports.length, 1);
+  assert.deepEqual(Object.keys(closed.reports[0]).sort(), ['reason', 'reviewed_at', 'room', 'ts']);
+  assert.equal((await call(secret, {room, reviewed: 'false'})).status, 400);
+  assert.equal((await call(secret, {room, reviewed: true})).status, 200);
+  assert.equal((await (await call(secret)).json()).reports.length, 0);
+  const reviewed = await (await call(secret, null, '/api/moderation?queue=reviewed')).json();
+  assert.ok(reviewed.reports[0].reviewed_at);
+  assert.equal((await call(secret, {room, reviewed: false})).status, 200);
+  assert.equal((await (await call(secret)).json()).reports.length, 1);
+  await db.prepare('UPDATE activity SET ts=0').run();
+  await db.prepare('UPDATE chat_metrics SET started=0').run();
+  await join(token());
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM activity WHERE ts=0').first('n'), 0);
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM chat_metrics').first('n'), 0);
 });

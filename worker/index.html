@@ -38,7 +38,10 @@
       </div>
 
       <form class="card" id="join">
-        <h2>Choose your topic</h2>
+        <div class="join-title">
+          <h2>Choose your topic</h2>
+          <span class="online" id="online" hidden></span>
+        </div>
         <fieldset>
           <legend class="sr">What would you like to talk about?</legend>
           <!-- topic options -->
@@ -56,17 +59,21 @@
           <div class="chat-topic"><span id="tag" class="eyebrow"></span><img id="peerFlag" width="24" height="18" alt="" hidden></div>
           <h2 id="state" aria-live="polite" tabindex="-1">Finding a match</h2>
         </div>
-        <div class="chat-actions"><button class="ghost" id="report" hidden>Report</button><button class="ghost" id="leave">Cancel search</button></div>
+        <div class="chat-actions"><button class="ghost" id="block" hidden>Block</button><button class="ghost" id="report" hidden>Report</button><button class="ghost" id="leave">Cancel search</button></div>
       </div>
       <div id="empty" class="empty">
         <div class="waiting-icon" aria-hidden="true"><svg class="icon"><use id="emptyIcon" href="#icon-signal"></use></svg></div>
         <h3 id="emptyTitle">Waiting for another person</h3>
         <p id="emptyInfo"></p>
+        <p id="queueCount" class="online" hidden></p>
+        <div id="alternatives" hidden></div>
+        <p class="error" id="searchError" role="status" hidden></p>
         <button class="primary" id="again" hidden>Find another match</button>
       </div>
       <div id="live" hidden>
         <div id="log" role="log" aria-label="Conversation" aria-live="polite" tabindex="0"></div>
         <div class="chatfoot">
+          <p id="connection" hidden></p>
           <p class="error" id="chatMsg" role="status" hidden></p>
           <form id="compose">
             <label class="sr" for="message">Your message</label>
@@ -78,7 +85,7 @@
       </div>
     </section>
   </main>
-  <footer><span>Adults only (18+)</span><button class="footer-link" id="help">How it works</button></footer>
+  <footer><span>Adults only (18+)</span><button class="footer-link" id="share" aria-label="Share Common Ground"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2"/></svg><span id="shareLabel">Share<span class="wide-label"> Common Ground</span></span><span id="shareStatus" class="sr" role="status"></span></button><button class="footer-link" id="help">How it works</button></footer>
 </div>
 <dialog id="info" aria-labelledby="infoTitle"><div class="dialog-head"><h2 id="infoTitle"></h2><button class="ghost" id="closeInfo">Close</button></div><div id="infoBody"></div></dialog>
 </body>

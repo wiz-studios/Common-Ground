@@ -13,6 +13,84 @@ const outgoing = new Map();
 const dialog = $('info');
 const countryNames = new Intl.DisplayNames('en', { type: 'region' });
 
+let typedUntil = 0;
+let presenceTimer;
+let shareTimer;
+
+// Separate from the tab's private room key. Only sent on a join, so blocking
+// and short spam limits can survive a new tab without exposing a peer ID.
+function browserKey() {
+  try {
+    const key = 'common-ground.browser';
+    const saved = JSON.parse(localStorage.getItem(key) || 'null');
+    const id = /^[a-f0-9]{64}$/.test(saved?.id) && saved.expires > Date.now() ? saved.id :
+      Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(key, JSON.stringify({id, expires: Date.now() + 30 * 86400_000}));
+    return id;
+  } catch { return token; }
+}
+
+const countLabel = n => Number.isSafeInteger(n) ? n.toLocaleString() + ' online' : '';
+async function presence() {
+  clearTimeout(presenceTimer);
+  if ($('lobby').hidden || document.hidden) return;
+  try {
+    const response = await fetch('/api/online', {signal: AbortSignal.timeout(6500)});
+    say('online', response.ok ? countLabel((await response.json()).online) : '');
+  } catch { say('online', ''); }
+  clearTimeout(presenceTimer);
+  if (!$('lobby').hidden) presenceTimer = setTimeout(presence, 15000);
+}
+
+function offerTopics(suggestion) {
+  const box = $('alternatives');
+  const available = suggestion !== topic && topicLabels.has(suggestion) ? suggestion : null;
+  const key = topic + ':' + (available || '');
+  if (!box.hidden && box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.hidden = false;
+  box.replaceChildren();
+  const choices = available ? [available] : Array.from(topicLabels.keys()).filter(t => t !== topic);
+  for (const choice of choices) {
+    const button = document.createElement('button');
+    button.className = available ? 'primary' : 'ghost';
+    button.textContent = 'Try ' + topicLabels.get(choice);
+    button.onclick = () => switchTopic(choice);
+    box.append(button);
+  }
+  set('emptyInfo', available ? 'Someone is waiting in ' + topicLabels.get(available) + '. You can switch or keep waiting here.' :
+    'No match in ' + topicLabels.get(topic) + ' yet. Keep waiting or try another topic.');
+}
+
+async function switchTopic(choice) {
+  if (!active || closing || room) return;
+  closing = true;
+  version++;
+  clearTimeout(timer);
+  $('leave').disabled = true;
+  $('alternatives').querySelectorAll('button').forEach(button => button.disabled = true);
+  try {
+    await api('join', {topic: choice, browser: browserKey(), adult: $('adult').checked});
+    options.find(input => input.value === choice).checked = true;
+    enter(choice);
+  } catch (error) {
+    // A peer may have matched the original topic during the switch.
+    closing = false;
+    $('leave').disabled = false;
+    $('alternatives').querySelectorAll('button').forEach(button => button.disabled = false);
+    if (error.status !== 409) say('searchError', error.message);
+    plan(0);
+  }
+}
+
+function reconnect() {
+  set('state', 'Reconnecting…');
+  say('connection', 'Trying to restore your chat. Keep this tab open.');
+  say('queueCount', '');
+  $('alternatives').hidden = true;
+  if (!room) set('emptyInfo', 'Your connection dropped. Retrying your search…');
+}
+
 function setPeerFlag(country) {
   const flag = $('peerFlag');
   if (!/^[A-Z]{2}$/.test(country ?? '')) {
@@ -59,6 +137,8 @@ function view(inChat) {
   $('chat').hidden = !inChat;
   document.body.classList.toggle('chat-screen', inChat);
   fitChatViewport();
+  if (inChat) clearTimeout(presenceTimer);
+  else presence();
 }
 function plan(ms) {
   clearTimeout(timer);
@@ -89,6 +169,10 @@ function exit(info) {
   version++;
   clearTimeout(timer);
   room = null;
+  typedUntil = 0;
+  $('alternatives').hidden = true;
+  for (const id of ['searchError', 'queueCount', 'connection']) say(id, '');
+  $('block').hidden = true;
   setPeerFlag(null);
   after = delivered = 0;
   remember();
@@ -101,7 +185,7 @@ function exit(info) {
   $('report').hidden = true;
   $('again').hidden = false;
   $('leave').disabled = false;
-  if (dialog.open && dialog.dataset.kind === 'report') dialog.close();
+  if (dialog.open && ['report', 'block'].includes(dialog.dataset.kind)) dialog.close();
   set('state', 'Chat ended');
   set('leave', 'Back to topics');
   set('emptyTitle', 'That chat has ended');
@@ -186,13 +270,22 @@ async function poll() {
   if (!active || closing || pollingVersion === seq) return;
   pollingVersion = seq;
   try {
-    const state = await api('state', {room, after});
+    const state = await api('state', {room, after, typing: typedUntil > Date.now() && !document.hidden});
     if (seq !== version || closing) return;
     if (state.state === 'ended') {
       exit(room ? 'Your match left or the reconnection window expired.' : 'Your search expired. You can look for another match.');
       return;
     }
+    say('connection', '');
     if (state.state === 'waiting') {
+      if (state.topic && state.topic !== topic && topicLabels.has(state.topic)) {
+        topic = state.topic;
+        set('tag', topicLabels.get(topic));
+        $('alternatives').hidden = true;
+        remember();
+      }
+      say('queueCount', countLabel(state.online));
+      offerTopics(state.suggestion);
       set('state', 'Finding a match');
       plan(1800);
       return;
@@ -205,10 +298,12 @@ async function poll() {
       set('leave', 'Leave');
       $('empty').hidden = true;
       $('live').hidden = false;
-      $('report').hidden = false;
+      $('block').hidden = $('report').hidden = false;
+      $('alternatives').hidden = true;
     }
     setPeerFlag(state.peerCountry);
-    set('state', state.reconnecting ? 'Your match is reconnecting…' : 'You’re matched');
+    set('state', state.reconnecting ? 'Your match is reconnecting…' : state.typing ? 'Typing…' : 'You’re matched');
+    if (state.reconnecting) say('connection', 'Waiting for your match to reconnect. You can stay here or leave.');
     delivered = Math.max(delivered, state.peerAck);
     const log = $('log');
     const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 75;
@@ -226,7 +321,7 @@ async function poll() {
       exit('Your session is no longer in this chat.');
       return;
     }
-    set('state', 'Reconnecting…');
+    reconnect();
     plan(2200);
   } finally {
     if (pollingVersion === seq) pollingVersion = -1;
@@ -235,6 +330,9 @@ async function poll() {
 function enter(t, previousRoom = null) {
   version++;
   topic = t;
+  typedUntil = 0;
+  $('alternatives').hidden = $('block').hidden = true;
+  for (const id of ['searchError', 'queueCount', 'connection']) say(id, '');
   room = previousRoom;
   setPeerFlag(null);
   after = delivered = 0;
@@ -250,7 +348,7 @@ function enter(t, previousRoom = null) {
   set('emptyInfo', room ? 'Checking your session…' : 'You’ll connect when someone else chooses ' + topicLabels.get(t) + '.');
   set('leave', room ? 'Leave' : 'Cancel search');
   $('emptyIcon').setAttribute('href', '#icon-signal');
-  $('leave').disabled = $('report').disabled = false;
+  $('leave').disabled = $('block').disabled = $('report').disabled = false;
   $('empty').hidden = false;
   $('live').hidden = $('report').hidden = $('again').hidden = true;
   say('chatMsg', '');
@@ -263,7 +361,7 @@ async function start(t) {
   $('joinButton').disabled = $('again').disabled = true;
   say('lobbyMsg', '');
   try {
-    await api('join', {topic: t, adult: $('adult').checked});
+    await api('join', {topic: t, browser: browserKey(), adult: $('adult').checked});
     enter(t);
   } catch (error) {
     view(false);
@@ -281,16 +379,17 @@ $('join').onsubmit = event => {
   start(new FormData(event.target).get('topic'));
 };
 $('again').onclick = () => start(topic);
-async function endChat(reason, reportNote) {
+async function endChat(reason, reportNote, block = false) {
   if (!active || closing) return;
   const waiting = room === null;
   closing = true;
   clearTimeout(timer);
-  $('leave').disabled = $('report').disabled = true;
+  $('leave').disabled = $('block').disabled = $('report').disabled = true;
   try {
-    if (reason) await api('report', {room, reason});
+    if (block) await api('block', {room});
+    else if (reason) await api('report', {room, reason});
     else await api('leave', {room});
-    exit(reason ? 'Report recorded. You’ve left the conversation.' : 'You left the conversation.');
+    exit(block ? 'Match blocked. You’ve left the conversation.' : reason ? 'Report recorded. You’ve left the conversation.' : 'You left the conversation.');
     if (waiting) showTopics();
   } catch (error) {
     if (reportNote) reportNote.textContent = error.message;
@@ -299,14 +398,16 @@ async function endChat(reason, reportNote) {
     closing = false;
     plan(0);
   } finally {
-    $('leave').disabled = $('report').disabled = false;
+    $('leave').disabled = $('block').disabled = $('report').disabled = false;
   }
 }
 $('leave').onclick = () => active ? endChat() : showTopics();
 function updateSend() {
   $('send').disabled = !$('message').value.trim();
+  typedUntil = $('send').disabled ? 0 : Date.now() + 3000;
 }
 $('message').oninput = updateSend;
+$('message').onblur = () => { typedUntil = 0; };
 $('compose').onsubmit = event => {
   event.preventDefault();
   const text = $('message').value.trim();
@@ -320,8 +421,13 @@ $('compose').onsubmit = event => {
 window.addEventListener('resize', fitChatViewport);
 window.visualViewport?.addEventListener('resize', fitChatViewport);
 window.visualViewport?.addEventListener('scroll', fitChatViewport);
-window.addEventListener('online', () => plan(0));
-window.addEventListener('offline', () => { if (active) set('state', 'Reconnecting…'); });
+function refresh() {
+  if (active) plan(0);
+  else presence();
+}
+window.addEventListener('online', refresh);
+window.addEventListener('offline', () => { if (active) reconnect(); else say('online', ''); });
+document.addEventListener('visibilitychange', refresh);
 
 function modal(title, build, kind = 'info') {
   set('infoTitle', title);
@@ -341,18 +447,66 @@ function helpSection(parent, title, text) {
   parent.append(heading);
   paragraph(parent, text);
 }
+$('share').onclick = async () => {
+  // Share only the public root, never a session, room, query or fragment.
+  const url = location.origin + '/';
+  try {
+    if (navigator.share) {
+      await navigator.share({title: 'Common Ground', text: 'Choose a topic and chat one-on-one. Adults only.', url});
+      return;
+    }
+    await navigator.clipboard.writeText(url);
+    clearTimeout(shareTimer);
+    say('shareStatus', 'Link copied');
+    $('shareLabel').hidden = true;
+    $('shareStatus').classList.remove('sr');
+    shareTimer = setTimeout(() => {
+      $('shareLabel').hidden = false;
+      $('shareStatus').classList.add('sr');
+      set('shareStatus', '');
+    }, 2200);
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    modal('Share Common Ground', el => {
+      paragraph(el, 'Copy this link to share the lobby.');
+      const input = document.createElement('input');
+      input.readOnly = true;
+      input.value = url;
+      input.setAttribute('aria-label', 'Common Ground link');
+      input.onclick = () => input.select();
+      el.append(input);
+    });
+  }
+};
+$('block').onclick = () => modal('Block this match?', el => {
+  paragraph(el, 'This ends the chat and keeps these two browsers apart for 30 days. It won’t file a report. Clearing browser data or using another browser can bypass a block.');
+  const button = document.createElement('button');
+  button.className = 'primary';
+  button.textContent = 'Block & leave';
+  const note = document.createElement('p');
+  note.className = 'error';
+  note.setAttribute('role', 'status');
+  button.onclick = async () => {
+    button.disabled = true;
+    await endChat(null, note, true);
+    button.disabled = false;
+  };
+  el.append(button, note);
+}, 'block');
+
 $('closeInfo').onclick = () => dialog.close();
 $('safety').onclick = () => modal('Safety & privacy', el => {
   helpSection(el, 'Chat safely', 'Common Ground is for adults 18 and over. Keep your address, contact details, and payment information out of chat. Leave whenever you want. Use Report for harassment, unwanted sexual messages, scams, or if you think your match is under 18.');
-  helpSection(el, 'What your match sees', 'Your match sees your topic and messages. When we can estimate the country of your internet connection, your match sees its flag. Matching uses your topic. Common Ground uses a random session key to reconnect you and processes messages as readable text.');
-  helpSection(el, 'What we keep', 'Leaving, reporting, or detected room expiry clears the conversation. We clear country codes when a chat closes. Abandoned messages and idle sessions are eligible for cleanup after one hour. Reports keep the reason, room ID, session identifiers, and time. They become eligible for deletion after 30 days.');
+  helpSection(el, 'What your match sees', 'Your match sees your topic, messages and when you’re typing. Drafts stay on your device. When we can estimate the country of your internet connection, your match sees its flag. Matching uses your topic. Common Ground uses a random session key to reconnect you and processes messages as readable text.');
+  helpSection(el, 'What we keep', 'Leaving, blocking, reporting, or detected room expiry clears the conversation. We clear country codes when a chat closes. Abandoned messages and idle sessions are eligible for cleanup after one hour. Reports keep the reason, room ID, session identifiers, and time. Reports, blocks and anonymous match timings expire after 30 days.');
+  helpSection(el, 'Blocking and spam', 'Block ends a chat without a report. A random browser key helps keep blocked browsers apart and limit spam across tabs. Clearing storage can reset it. We count active browsers searching or chatting, without sharing identities.');
 });
 $('help').onclick = () => modal('How it works', el => {
-  paragraph(el, 'Choose a topic and confirm you’re at least 18. Common Ground pairs you with one person who chose the same topic. You can wait or cancel your search.');
+  paragraph(el, 'Choose a topic and confirm you’re at least 18. Common Ground pairs you with one person who chose the same topic. The online count includes people searching or chatting in the last 45 seconds. You can wait, try another topic or cancel your search.');
   paragraph(el, 'If you lose your connection, return to the same tab within 45 seconds of your last check-in to try to rejoin the conversation. Delivered means the other browser received your message.');
 });
 $('report').onclick = () => modal('Report & leave', el => {
-  paragraph(el, 'Reporting ends the chat for both people and prevents these two sessions from matching again while the report is kept. The report records the reason. The conversation is deleted.');
+  paragraph(el, 'Reporting ends the chat for both people and blocks this match for 30 days in these browsers. The report records the reason. The conversation is deleted.');
   const form = document.createElement('form');
   const label = document.createElement('label');
   label.htmlFor = 'reason';
@@ -397,4 +551,5 @@ if (topicLabels.has(saved?.topic) && saved.token === token) {
   enter(saved.topic, saved.room);
 } else {
   remember();
+  presence();
 }

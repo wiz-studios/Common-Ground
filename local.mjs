@@ -21,10 +21,13 @@ export async function setup() {
   }
 }
 
-export async function startLocal(port = 0, { getCountry } = {}) {
+export async function startLocal(port = 0, { getCountry, getModeratorSecret = () => process.env.MODERATOR_SECRET } = {}) {
   const assets = new Map();
   for (const [path, file, type] of [
     ['/', 'index.html', 'text/html; charset=utf-8'],
+    ['/moderation.html', 'moderation.html', 'text/html; charset=utf-8'],
+    ['/moderation.js', 'moderation.js', 'text/javascript; charset=utf-8'],
+    ['/moderation.css', 'moderation.css', 'text/css; charset=utf-8'],
     ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
     ['/style.css', 'style.css', 'text/css; charset=utf-8'],
     ['/phone-line.webp', 'phone-line.webp', 'image/webp'],
@@ -33,7 +36,7 @@ export async function startLocal(port = 0, { getCountry } = {}) {
     assets.set(path, { body: await readFile(new URL('./dist/' + file, import.meta.url)), type });
   }
   const { db, close } = await setup();
-  const handle = createHandler(() => db, undefined, getCountry);
+  const handle = createHandler(() => db, undefined, getCountry, getModeratorSecret);
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://' + req.headers.host);

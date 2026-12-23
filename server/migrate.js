@@ -16,6 +16,7 @@ export async function migrate(client, schemaURL = initialURL) {
   const migrations = await Promise.all([
     ['0000_initial', schemaURL],
     ['0001_session_country', countryURL],
+    ['0002_chat_activity', new URL('../drizzle/0002_chat_activity.sql', import.meta.url)],
   ].map(readMigration));
 
   const transaction = await client.transaction('write');

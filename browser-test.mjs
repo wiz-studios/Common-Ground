@@ -24,7 +24,7 @@ async function nextState(page) {
 test('phone browsers wait, match, exchange receipts, recover, leave, and report in an isolated room', {timeout: 120_000}, async t => {
   const browser = await chromium.launch({channel: process.env.CG_BROWSER_CHANNEL || undefined});
   t.after(() => browser.close());
-  const server = await startLocal();
+  const server = await startLocal(0, {getCountry: request => request.headers.get('x-test-country')});
   t.after(() => new Promise(done => { server.close(done); server.closeAllConnections(); }));
   const url = 'http://127.0.0.1:' + server.address().port;
   const pages = await Promise.all([[390,844], [375,812], [360,800]].map(async ([width, height]) => {
@@ -46,9 +46,19 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(await page.locator('.topic-copy strong').allTextContents(), ['Just Chatting', 'Music', 'Football']);
   }
+  assert.equal((await a.locator('footer').innerText()).trim(), 'Adults only (18+)\nHow it works');
+  const help = a.getByRole('button', {name: 'How it works', exact: true});
+  await help.click();
+  await a.getByRole('dialog', {name: 'How it works'}).waitFor();
+  await a.keyboard.press('Escape');
+  assert.equal(await help.evaluate(button => document.activeElement === button), true);
   await a.getByRole('button', {name: 'Find a match'}).click();
   assert.equal(await a.locator('#adult').evaluate(el => el.validity.valueMissing), true);
   assert.equal(joinRequests.get(a), 0);
+  await a.route('**/api/join', route => route.fulfill({status: 502, contentType: 'text/plain', body: 'Bad gateway'}));
+  await choose(a, 'Music');
+  await a.getByText('Chat is temporarily unavailable. Try again.', {exact: true}).waitFor();
+  await a.unroute('**/api/join');
   await choose(a, 'Music');
   await choose(b, 'Football');
   for (const page of [a, b]) assert.equal((await nextState(page)).state, 'waiting');
@@ -56,13 +66,21 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   await b.locator('#lobby').waitFor();
   assert.equal((await nextState(a)).state, 'waiting');
   t.diagnostic('Different topics waited; cancellation returned to the picker.');
-
+  assert.equal(await a.locator('#peerFlag').isVisible(), false);
+  await b.context().setExtraHTTPHeaders({'x-test-country': 'KE'});
+  await b.getByRole('checkbox', {name: 'Share my country flag'}).check();
   await choose(b, 'Music');
   for (const page of [a, b]) await heading(page, 'You’re matched');
   const room = await currentRoom(a);
   assert.ok(room);
   assert.equal(await currentRoom(b), room);
   assert.equal(await a.locator('#tag').textContent(), 'Music');
+  const flag = a.getByRole('img', {name: 'Your match’s country flag for Kenya'});
+  await flag.waitFor();
+  await a.waitForFunction(() => document.getElementById('peerFlag').naturalWidth > 0);
+  assert.equal(await flag.getAttribute('src'), '/flags/ke.svg');
+  assert.equal(await b.locator('#peerFlag').isVisible(), false);
+  assert.equal(await b.locator('#shareCountry').isChecked(), false);
   await choose(c, 'Music');
   assert.equal((await nextState(c)).state, 'waiting');
 
@@ -158,7 +176,9 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   assert.equal(await row(b, retryText).count(), 1);
   t.diagnostic('Retry after a lost response reused the nonce and left one message in each browser.');
 
+  assert.equal(await flag.isVisible(), true);
   await a.getByRole('button', {name: 'Leave', exact: true}).click();
+  assert.equal(await flag.isVisible(), false);
   for (const page of [a, b]) {
     await heading(page, 'Chat ended');
     assert.equal(await page.locator('#log .bubble').count(), 0);
@@ -168,8 +188,12 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   for (const page of [a, b]) await heading(page, 'You’re matched');
   assert.notEqual(await currentRoom(a), room);
   await b.getByRole('button', {name: 'Report', exact: true}).click();
-  await b.getByLabel('Reason for reporting').selectOption('spam');
-  await b.getByRole('button', {name: 'Submit report & leave'}).click();
+  const reason = b.getByLabel('Reason for reporting');
+  const submit = b.getByRole('button', {name: 'Submit report & leave'});
+  await submit.click();
+  assert.equal(await reason.evaluate(select => select.validity.valueMissing), true);
+  await reason.selectOption('underage');
+  await submit.click();
   await b.getByText('Report recorded.', {exact: false}).waitFor();
   for (const page of [a, b]) {
     await heading(page, 'Chat ended');

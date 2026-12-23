@@ -11,6 +11,22 @@ let topic, room = null, after = 0, delivered = 0;
 let active = false, closing = false, timer, version = 0, pollingVersion = -1;
 const outgoing = new Map();
 const dialog = $('info');
+const countryNames = new Intl.DisplayNames('en', { type: 'region' });
+
+function setPeerFlag(country) {
+  const flag = $('peerFlag');
+  if (!/^[A-Z]{2}$/.test(country ?? '')) {
+    flag.hidden = true;
+    flag.removeAttribute('src');
+    flag.alt = '';
+    return;
+  }
+  const path = '/flags/' + country.toLowerCase() + '.svg';
+  if (flag.getAttribute('src') === path) return;
+  flag.alt = 'Your match’s country flag for ' + countryNames.of(country);
+  flag.src = path;
+  flag.hidden = false;
+}
 
 function remember() {
   try {
@@ -42,9 +58,9 @@ async function api(action, fields = {}) {
   } catch {
     throw Error('Connection interrupted. Try again when you’re connected.');
   }
-  const body = await response.json();
-  if (!response.ok) {
-    const error = Error(body.error || 'The server could not complete the request.');
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !body) {
+    const error = Error(body?.error || 'Chat is temporarily unavailable. Try again.');
     error.status = response.status;
     throw error;
   }
@@ -57,6 +73,7 @@ function exit(info) {
   version++;
   clearTimeout(timer);
   room = null;
+  setPeerFlag(null);
   after = delivered = 0;
   remember();
   outgoing.clear();
@@ -175,6 +192,7 @@ async function poll() {
       $('live').hidden = false;
       $('report').hidden = false;
     }
+    setPeerFlag(state.peerCountry);
     set('state', state.reconnecting ? 'Your match is reconnecting…' : 'You’re matched');
     delivered = Math.max(delivered, state.peerAck);
     const log = $('log');
@@ -203,6 +221,7 @@ function enter(t, previousRoom = null) {
   version++;
   topic = t;
   room = previousRoom;
+  setPeerFlag(null);
   after = delivered = 0;
   active = true;
   closing = false;
@@ -229,7 +248,8 @@ async function start(t) {
   $('joinButton').disabled = $('again').disabled = true;
   say('lobbyMsg', '');
   try {
-    await api('join', {topic: t, adult: $('adult').checked});
+    await api('join', {topic: t, adult: $('adult').checked, shareCountry: $('shareCountry').checked});
+    $('shareCountry').checked = false;
     enter(t);
   } catch (error) {
     view(false);
@@ -303,25 +323,40 @@ function paragraph(parent, text) {
   p.textContent = text;
   parent.append(p);
 }
+function helpSection(parent, title, text) {
+  const heading = document.createElement('h3');
+  heading.textContent = title;
+  parent.append(heading);
+  paragraph(parent, text);
+}
 $('closeInfo').onclick = () => dialog.close();
 $('safety').onclick = () => modal('Safety & privacy', el => {
-  paragraph(el, 'Adults only. Keep personal details to yourself. Leave ends the chat for both people. Report lets you give a reason and leave.');
-  paragraph(el, 'Your match sees your messages and shared topic. Your tab keeps a random session key. The server stores its hash, topic, room ID, queue and activity times, and delivery progress. Messages pass through the server in readable form.');
-  paragraph(el, 'Leaving, reporting, or a detected timeout deletes the room’s messages. On a new join, the server clears abandoned messages older than one hour and sessions idle over one hour.');
-  paragraph(el, 'A report stores the reason, both anonymous session hashes, room ID, and time. Reports are cleared on the next join after 30 days. The local database resets on restart. This private test has no live moderation team.');
+  helpSection(el, 'Chat safely', 'Common Ground is for adults 18 and over. Keep your address, contact details, and payment information out of chat. Leave whenever you want. Use Report for harassment, unwanted sexual messages, scams, or if you think your match is under 18.');
+  helpSection(el, 'What your match sees', 'Your match sees your topic and messages. If you share a flag, it reflects the estimated country of your internet connection. Matching uses your topic. Common Ground uses a random session key to reconnect you and processes messages as readable text.');
+  helpSection(el, 'What we keep', 'Leaving, reporting, or detected room expiry clears the conversation. We clear shared country codes when a chat closes. Abandoned messages and idle sessions are eligible for cleanup after one hour. Reports keep the reason, room ID, session identifiers, and time. They become eligible for deletion after 30 days.');
 });
-$('test').onclick = () => modal('Test a real match', el => {
-  paragraph(el, 'Open this local page in two separate browser sessions. Choose the same topic in both and confirm the age check. When the two sessions match, try sending a message in each direction.');
-  paragraph(el, 'If you’re the only person waiting for a topic, you can keep waiting or cancel. A brief disconnection keeps the room available for 45 seconds after your last check-in.');
+$('help').onclick = () => modal('How it works', el => {
+  paragraph(el, 'Choose a topic and confirm you’re at least 18. Common Ground pairs you with one person who chose the same topic. You can wait or cancel your search.');
+  paragraph(el, 'If you lose your connection, return to the same tab within 45 seconds of your last check-in to try to rejoin the conversation.');
 });
 $('report').onclick = () => modal('Report & leave', el => {
-  paragraph(el, 'This ends the chat for both people. While the report is kept, these two sessions won’t be matched again. The report records your reason and leaves out the conversation text.');
+  paragraph(el, 'Reporting ends the chat for both people and prevents these two sessions from matching again while the report is kept. The report records the reason. The conversation is deleted.');
+  const form = document.createElement('form');
   const label = document.createElement('label');
   label.htmlFor = 'reason';
   label.textContent = 'Reason for reporting';
   const select = document.createElement('select');
   select.id = 'reason';
-  for (const [value, text] of Object.entries({harassment: 'Harassment', sexual: 'Unwanted sexual messages', spam: 'Spam or scam', other: 'Other'})) {
+  select.name = 'reason';
+  select.required = true;
+  select.add(new Option('Choose a reason', '', true, true));
+  for (const [value, text] of Object.entries({
+    harassment: 'Harassment',
+    sexual: 'Unwanted sexual messages',
+    spam: 'Spam or scam',
+    underage: 'I think my match is under 18',
+    other: 'Other',
+  })) {
     select.add(new Option(text, value));
   }
   const button = document.createElement('button');
@@ -330,12 +365,18 @@ $('report').onclick = () => modal('Report & leave', el => {
   const note = document.createElement('p');
   note.className = 'error';
   note.setAttribute('role', 'status');
-  button.onclick = async () => {
+  form.onsubmit = async event => {
+    event.preventDefault();
     button.disabled = true;
-    await endChat(select.value, note);
-    button.disabled = false;
+    note.textContent = '';
+    try {
+      await endChat(select.value, note);
+    } finally {
+      button.disabled = false;
+    }
   };
-  el.append(label, select, button, note);
+  form.append(label, select, button, note);
+  el.append(form);
 }, 'report');
 
 if (ideas.has(saved?.topic) && saved.token === token) {

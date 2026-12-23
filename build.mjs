@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { topicChoices } from './worker/topics.js';
+import { flagCodes } from './server/country.js';
 
 const output = new URL('./dist/', import.meta.url);
 const source = new URL('./worker/', import.meta.url);
@@ -17,9 +18,15 @@ const options = topicChoices.map(({value,label,description,prompt},index) => `
 const html=template.replace('<!-- topic options -->',options);
 
 await rm(output, { recursive: true, force: true });
-await mkdir(output, { recursive: true });
+const flags = new URL('flags/', output);
+const flagPackage = import.meta.resolve('flag-icons/package.json');
+await mkdir(flags, { recursive: true });
 await Promise.all([
   writeFile(new URL('index.html', output), html),
+  copyFile(new URL('LICENSE', flagPackage), new URL('LICENSE.txt', flags)),
+  ...Array.from(flagCodes, code =>
+    copyFile(new URL('flags/4x3/' + code + '.svg', flagPackage), new URL(code + '.svg', flags))
+  ),
   ...['app.js', 'style.css', 'phone-line.webp'].map(file =>
     copyFile(new URL(file, source), new URL(file, output))
   ),

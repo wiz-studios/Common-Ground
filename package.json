@@ -7,7 +7,8 @@
     "test": "node --test test.mjs",
     "start": "node local.mjs",
     "test:browser": "node --test browser-test.mjs",
-    "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs"
+    "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
+    "reports:review": "node --env-file-if-exists=.env.local scripts/review-reports.mjs"
   },
   "devDependencies": {
     "playwright": "1.62.1"
@@ -16,6 +17,7 @@
     "node": "24.x"
   },
   "dependencies": {
-    "@libsql/client": "0.18.0"
+    "@libsql/client": "0.18.0",
+    "flag-icons": "7.9.0"
   }
 }

@@ -10,14 +10,15 @@ import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import { adaptDatabase, createTursoClient } from './server/turso.js';
 import { migrate } from './server/migrate.js';
+import { recentReports } from './server/report-review.js';
 
 const url = 'https://example.test';
 const token = () => randomBytes(32).toString('hex');
 const hash = key => createHash('sha256').update(key).digest('hex');
 function requests(handle) {
-  async function req(action, key, fields = {}, origin = url) {
+  async function req(action, key, fields = {}, origin = url, headers = {}) {
     const response = await handle(new Request(url + '/api/' + action, {
-      method: 'POST', headers: {origin, 'content-type': 'application/json'},
+      method: 'POST', headers: {origin, 'content-type': 'application/json', ...headers},
       body: JSON.stringify({token: key, ...fields})
     }));
     return [response.status, await response.json()];
@@ -72,13 +73,55 @@ test('two people match, delivery is explicit, unrelated sessions stay isolated, 
   assert.equal((await state(a, {room})).peerAck, 0);
   await state(b, {room, after: sent});
   assert.equal((await state(a, {room})).peerAck, sent);
-  assert.equal((await req('report', b, {room, reason: 'spam'}))[0], 200);
+  assert.equal((await req('report', b, {room, reason: ''}))[0], 400);
+  const reportTime = Date.now();
+  assert.equal((await req('report', b, {room, reason: 'underage'}))[0], 200);
   assert.equal((await state(a, {room})).state, 'ended');
   assert.equal((await state(b, {room})).state, 'ended');
   assert.equal(await env.db.prepare('SELECT count(*) AS n FROM messages').first('n'), 0);
-  assert.equal(await env.db.prepare('SELECT reason FROM reports WHERE room=?').bind(room).first('reason'), 'spam');
+  const reports = await recentReports(env.db);
+  assert.equal(reports.length, 1);
+  assert.ok(reports[0].ts >= reportTime);
+  assert.deepEqual(reports[0], {room, reason: 'underage', ts: reports[0].ts});
+  assert.deepEqual(await recentReports(env.db, reportTime + 31 * 86_400_000), []);
   for (const key of [a, b]) await join(key);
   assert.equal((await state(a)).state, 'waiting');
+});
+
+test('country flags are opt-in, visible only to a match, and independent of matching', async t => {
+  const {env: {db}} = await fixture(t);
+  let lookups = 0;
+  const {req, state} = requests(createHandler(() => db, undefined, request => {
+    lookups++;
+    return request.headers.get('x-vercel-ip-country');
+  }));
+  const [a, b, c, d] = Array.from({length: 4}, token);
+  const join = (key, topic, fields, country) => req('join', key, {topic, adult: true, ...fields}, url, {
+    'x-vercel-ip-country': country, 'x-vercel-ip-city': 'ignored',
+  });
+
+  assert.equal((await join(a, 'music', {shareCountry: true, country: 'US'}, 'ke'))[0], 200);
+  assert.deepEqual(await state(a), {state: 'waiting'});
+  assert.equal((await join(b, 'music', {shareCountry: true}, 'UG'))[0], 200);
+  const match = await state(a);
+  assert.equal(match.state, 'matched');
+  assert.equal(match.peerCountry, 'UG');
+  assert.equal((await state(b, {room: match.room})).peerCountry, 'KE');
+
+  assert.equal((await join(c, 'casual', {country: 'US'}, 'US'))[0], 200);
+  const [status, foreign] = await req('state', c, {room: match.room});
+  assert.equal(status, 409);
+  assert.equal(foreign.peerCountry, undefined);
+  assert.equal(lookups, 2);
+  assert.equal((await join(d, 'casual', {shareCountry: true}, 'XX'))[0], 200);
+  const other = await state(c);
+  assert.equal(other.state, 'matched');
+  assert.equal(other.peerCountry, null);
+  assert.equal((await state(d, {room: other.room})).peerCountry, null);
+
+  assert.equal((await req('leave', a, {room: match.room}))[0], 200);
+  assert.deepEqual(await state(b, {room: match.room}), {state: 'ended'});
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM sessions WHERE country IS NOT NULL').first('n'), 0);
 });
 
 test('normal leave ends both sides', async t => {
@@ -221,6 +264,27 @@ test('the schema migration is all-or-nothing and verifies its recorded checksum'
   assert.equal((await preexisting.execute("SELECT name FROM sqlite_schema WHERE name='schema_migrations'")).rows.length, 0);
 });
 
+test('the country migration preserves sessions and the checksum from the first release', async t => {
+  const client = createClient({url: 'file::memory:'});
+  t.after(() => client.close());
+  const schema = (await readFile(new URL('./drizzle/0000_initial.sql', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+  await client.executeMultiple(schema);
+  await client.execute('CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, digest TEXT NOT NULL)');
+  const digest = createHash('sha256').update(schema).digest('hex');
+  await client.execute({
+    sql: 'INSERT INTO schema_migrations VALUES (?,?)',
+    args: ['0000_initial', digest],
+  });
+  await client.execute("INSERT INTO sessions(id,topic,seen,queued) VALUES ('existing','music',1,1)");
+  assert.equal(await migrate(client), true);
+  assert.equal(await migrate(client), false);
+  const db = adaptDatabase(client);
+  assert.deepEqual(await db.prepare('SELECT id,topic,country FROM sessions').first(), {
+    id: 'existing', topic: 'music', country: null,
+  });
+  assert.equal(await db.prepare("SELECT digest FROM schema_migrations WHERE id='0000_initial'").first('digest'), digest);
+});
+
 test('separate function instances share consistent matching, delivery and room closure', async t => {
   const clients = Array.from({length: 3}, () => createClient({url: 'file::memory:?cache=shared'}));
   t.after(() => {
@@ -283,8 +347,8 @@ test('scheduled retention requires its bearer secret and prunes eligible idle re
   const now = Date.now();
   const stale = now - 3_700_000;
   await db.batch([
-    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?)').bind(reporter, 'casual', stale, stale, room, 0, 0),
-    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?)').bind(active, 'casual', now, now, activeRoom, 0, 0),
+    db.prepare('INSERT INTO sessions(id,topic,seen,queued,room,ended,ack) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(reporter, 'casual', stale, stale, room, 0, 0),
+    db.prepare('INSERT INTO sessions(id,topic,seen,queued,room,ended,ack) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(active, 'casual', now, now, activeRoom, 0, 0),
     db.prepare('INSERT INTO messages(room,sender,nonce,message,ts) VALUES (?, ?, ?, ?, ?)').bind(room, reporter, randomUUID(), 'idle', stale),
     db.prepare('INSERT INTO messages(room,sender,nonce,message,ts) VALUES (?, ?, ?, ?, ?)').bind(activeRoom, active, randomUUID(), 'active', stale),
     db.prepare('INSERT INTO reports VALUES (?, ?, ?, ?, ?)').bind(reporter, peer, room, 'spam', now - 31 * 86_400_000),
@@ -312,13 +376,13 @@ test('the local static build and Vercel function routing preserve security heade
   const server = await startLocal();
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = 'http://127.0.0.1:' + server.address().port;
-  for (const [file, type] of [['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'], ['/phone-line.webp', 'image/webp']]) {
+  for (const [file, type] of [['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'], ['/phone-line.webp', 'image/webp'], ['/flags/ke.svg', 'image/svg+xml']]) {
     const res = await fetch(origin + file, {method: 'HEAD'});
     assert.equal(res.status, 200);
     assert.ok(res.headers.get('content-type').startsWith(type));
     assert.ok(res.headers.get('content-security-policy').includes("default-src 'none'"));
   }
-  for (const file of ['/server/chat.js', '/drizzle/0000_initial.sql', '/.env.local']) {
+  for (const file of ['/server/chat.js', '/drizzle/0000_initial.sql', '/.env.local', '/flags/xx.svg']) {
     const res = await fetch(origin + file);
     assert.equal(res.status, 404);
     await res.text();

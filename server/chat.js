@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { topicChoices } from '../worker/topics.js';
 import { json } from './response.js';
+import { countryCode } from './country.js';
 import { grace, retentionStatements } from './retention.js';
 
 const topics = new Set(topicChoices.map(topic => topic.value));
-const reasons = new Set(['harassment', 'sexual', 'spam', 'other']);
+const reasons = new Set(['harassment', 'sexual', 'spam', 'underage', 'other']);
 const tokenPattern = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const sessionQuery = 'SELECT * FROM sessions WHERE id=?';
@@ -50,20 +51,20 @@ function closeRoom(query, condition, ...args) {
   return [
     query('DELETE FROM messages WHERE room=(SELECT room FROM sessions WHERE ' + condition + ')', ...args),
     query('WITH closing AS MATERIALIZED (SELECT id,room FROM sessions WHERE ' + condition +
-      ') UPDATE sessions SET ended=1 WHERE id IN (SELECT id FROM closing) OR room IN (SELECT room FROM closing)',
+      ') UPDATE sessions SET ended=1,country=NULL WHERE id IN (SELECT id FROM closing) OR room IN (SELECT room FROM closing)',
     ...args),
   ];
 }
 
-async function join(db, query, { id, body, now, cutoff }) {
+async function join(db, query, { id, body, country, now, cutoff }) {
   const results = await db.batch([
     ...closeRoom(query, 'id=? AND room IS NOT NULL AND ended=0 AND seen<=?', id, cutoff),
-    query(`INSERT INTO sessions(id,topic,seen,queued,room,ended,ack) VALUES(?,?,?,?,NULL,0,0)
+    query(`INSERT INTO sessions(id,topic,seen,queued,room,ended,ack,country) VALUES(?,?,?,?,NULL,0,0,?)
       ON CONFLICT(id) DO UPDATE SET topic=excluded.topic,seen=MAX(sessions.seen,excluded.seen),
       queued=CASE WHEN sessions.ended=0 AND sessions.seen>? AND sessions.topic=excluded.topic
         THEN sessions.queued ELSE excluded.queued END,
-      room=NULL,ended=0,ack=0 WHERE sessions.ended=1 OR sessions.room IS NULL OR sessions.seen<=?`,
-    id, body.topic, now, now, cutoff, cutoff),
+      room=NULL,ended=0,ack=0,country=excluded.country WHERE sessions.ended=1 OR sessions.room IS NULL OR sessions.seen<=?`,
+    id, body.topic, now, now, country, cutoff, cutoff),
     ...retentionStatements(db, now),
     query(sessionQuery, id),
   ]);
@@ -91,7 +92,7 @@ async function state(db, query, { id, body, room, now, cutoff }) {
   const [sessionResult, peerResult, messageResult] = (await db.batch([
     ...statements,
     query(sessionQuery, id),
-    query(`SELECT peer.seen,peer.ack FROM sessions me JOIN sessions peer ON peer.room=me.room
+    query(`SELECT peer.seen,peer.ack,peer.country FROM sessions me JOIN sessions peer ON peer.room=me.room
       WHERE me.id=? AND peer.id<>me.id AND me.ended=0 AND peer.ended=0 AND peer.seen>?
       AND (? IS NULL OR me.room=?)`, id, cutoff, room, room),
     query(`SELECT m.id,m.sender,m.nonce,m.message FROM messages m JOIN sessions me ON me.room=m.room
@@ -110,6 +111,7 @@ async function state(db, query, { id, body, room, now, cutoff }) {
     room: session.room,
     topic: session.topic,
     peerAck: peer.ack,
+    peerCountry: countryCode(peer.country),
     reconnecting: peer.seen < now - 7000,
     messages: messageResult.results.map(({ id: messageId, sender, nonce, message }) => ({
       id: messageId, text: message, mine: sender === id, nonce: sender === id ? nonce : null,
@@ -157,7 +159,7 @@ async function send(db, query, { id, body, room, now, cutoff }) {
 
 const actions = { join, state, leave, report, send };
 
-export async function chat(request, getDatabase, action, origin) {
+export async function chat(request, getDatabase, action, origin, getCountry) {
   const requestOrigin = request.headers.get('origin');
   if (requestOrigin && requestOrigin !== origin) return json({ error: 'Invalid origin.' }, 403);
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -191,5 +193,6 @@ export async function chat(request, getDatabase, action, origin) {
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   const now = Date.now();
   const id = createHash('sha256').update(body.token).digest('hex');
-  return actions[action](db, query, { id, body, room, now, cutoff: now - grace });
+  const country = action === 'join' && body.shareCountry === true ? countryCode(getCountry(request)) : null;
+  return actions[action](db, query, { id, body, room, country, now, cutoff: now - grace });
 }

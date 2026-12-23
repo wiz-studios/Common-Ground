@@ -10,6 +10,7 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <symbol id="icon-casual" viewBox="0 0 24 24"><path d="M20.5 11.4a8.3 8.3 0 0 1-8.7 8.1 10 10 0 0 1-3.8-.7l-4.8 1.5 1.4-4.5a7.5 7.5 0 0 1-1.5-4.4 8.4 8.4 0 0 1 8.7-8.1 8.3 8.3 0 0 1 8.7 8.1Z"/><path d="M7.8 11.4h.1m3.8 0h.1m3.8 0h.1" stroke-width="2.8"/></symbol>
   <symbol id="icon-music" viewBox="0 0 24 24"><path d="M8.5 17.4V6.2l11-2.2v11.3M8.5 9.3l11-2.2"/><ellipse cx="5.9" cy="18" rx="2.7" ry="2.2"/><ellipse cx="16.8" cy="15.9" rx="2.7" ry="2.2"/></symbol>
@@ -29,12 +30,11 @@
     <button id="safety" class="ghost"><svg class="icon" aria-hidden="true"><use href="#icon-shield"></use></svg>Safety &amp; privacy</button>
   </header>
 
-  <main>
+  <main id="main" tabindex="-1">
     <section class="lobby" id="lobby" aria-labelledby="headline">
       <div class="intro">
-        <div class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#icon-signal"></use></svg>Anonymous text chat</div>
         <h1 id="headline">Start with something <i>in common.</i></h1>
-        <p>Meet one person who wants to talk about the same thing you do.</p>
+        <p>Chat one-on-one with someone who chose the same topic.</p>
         <img class="illus" src="/phone-line.webp" alt="" width="540" height="210">
       </div>
 
@@ -45,15 +45,22 @@
           <!-- topic options -->
         </fieldset>
         <label class="age"><input type="checkbox" id="adult" required><span>I’m 18 or older and agree to be respectful.</span></label>
+        <label class="age share-country">
+          <input type="checkbox" id="shareCountry" aria-labelledby="shareCountryLabel" aria-describedby="countryHelp">
+          <span><span id="shareCountryLabel">Share my country flag</span><small id="countryHelp">Estimated from your connection and visible to your next match.</small></span>
+        </label>
         <button class="primary join-action" id="joinButton">Find a match<svg class="icon" aria-hidden="true"><use href="#icon-arrow"></use></svg></button>
         <p class="error" id="lobbyMsg" role="status" hidden></p>
-        <small class="privacy-note"><svg class="icon" aria-hidden="true"><use href="#icon-lock"></use></svg>No profile or location shared.</small>
+        <small class="privacy-note"><svg class="icon" aria-hidden="true"><use href="#icon-lock"></use></svg>Chat without a profile.</small>
       </form>
     </section>
 
     <section id="chat" class="chat card" aria-labelledby="state" hidden>
       <div class="chathead">
-        <div><div id="tag" class="eyebrow"></div><h2 id="state" aria-live="polite" tabindex="-1">Finding a match</h2></div>
+        <div>
+          <div class="chat-topic"><span id="tag" class="eyebrow"></span><img id="peerFlag" width="24" height="18" alt="" hidden></div>
+          <h2 id="state" aria-live="polite" tabindex="-1">Finding a match</h2>
+        </div>
         <div class="chat-actions"><button class="ghost" id="report" hidden>Report</button><button class="ghost" id="leave">Cancel search</button></div>
       </div>
       <div id="empty" class="empty">
@@ -80,7 +87,7 @@
       </div>
     </section>
   </main>
-  <footer><span><span class="private-dot" aria-hidden="true"></span>Private test <span class="divider">/</span> Adults only</span><button class="footer-link" id="test">How to test<span aria-hidden="true">↗</span></button></footer>
+  <footer><span>Adults only (18+)</span><button class="footer-link" id="help">How it works</button></footer>
 </div>
 <dialog id="info" aria-labelledby="infoTitle"><div class="dialog-head"><h2 id="infoTitle"></h2><button class="ghost" id="closeInfo">Close</button></div><div id="infoBody"></div></dialog>
 </body>

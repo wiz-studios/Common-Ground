@@ -22,6 +22,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   outline-offset: 3px;
 }
 button:disabled { cursor: default; opacity: .58; }
+.skip-link {
+  position: fixed; z-index: 1; top: 12px; left: 12px; transform: translateY(calc(-100% - 16px));
+  padding: 10px 14px; border-radius: 8px; background: var(--blue); color: white;
+}
+.skip-link:focus { transform: none; }
 h1, h2, h3, p { margin: 0; }
 h2, h3 { font-weight: 660; line-height: 1.15; letter-spacing: -.045em; }
 p { color: var(--muted); }
@@ -46,9 +51,8 @@ main { flex: 1; display: grid; align-items: center; padding: clamp(42px, 6.5vh, 
 .lobby { display: grid; grid-template-columns: minmax(0,1.12fr) minmax(340px,.9fr); align-items: center; gap: clamp(40px, 7vw, 108px); }
 .intro { position: relative; }
 .eyebrow { display: flex; align-items: center; gap: 8px; font-size: .73rem; font-weight: 750; line-height: 1.4; letter-spacing: .115em; text-transform: uppercase; color: var(--blue); }
-.intro .eyebrow .icon { width: 21px; height: 21px; }
-h1 { margin: 18px 0 20px; font-size: clamp(3.8rem, 6.1vw, 5.65rem); font-weight: 640; line-height: .98; letter-spacing: -.074em; }
-h1 i { display: block; font: italic 1.09em/.99 Georgia, "Times New Roman", serif; letter-spacing: -.072em; color: var(--blue); }
+h1 { margin: 18px 0 20px; font-size: clamp(3.8rem, 6.1vw, 5.65rem); font-weight: 640; line-height: .98; letter-spacing: -.04em; }
+h1 i { display: block; font: italic 1.09em/.99 Georgia, "Times New Roman", serif; letter-spacing: -.035em; color: var(--blue); }
 .intro > p { max-width: 35ch; font-size: clamp(1rem, 1.4vw, 1.16rem); line-height: 1.55; }
 .illus { display: block; width: min(98%, 540px); height: auto; aspect-ratio: 4.4; object-fit: cover; object-position: bottom; margin-top: clamp(25px, 4.2vh, 44px); mix-blend-mode: multiply; filter: contrast(1.12); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 24px; box-shadow: 0 4px 0 #28303408, 0 12px 35px #30332805; }
@@ -73,17 +77,17 @@ input:checked + span .radio-dot { background: #fff; border: 5.5px solid var(--bl
 .age input { width: 19px; height: 19px; margin: 0; accent-color: var(--blue); flex: none; }
 .join-action { width: 100%; min-height: 50px; gap: 12px; font-size: 1rem; }
 small { display: block; font-size: .79rem; line-height: 1.5; color: var(--muted); }
+.share-country { margin-block: 0 14px; }
 .privacy-note { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 13px; }
 .error { color: #943310; font-size: .88rem; margin-top: 8px; }
 footer { border-top: 1px solid var(--line); color: var(--muted); min-height: 65px; font-size: .83rem; }
-footer > span { display: inline-flex; align-items: center; gap: 9px; }
-.private-dot { width: 7px; height: 7px; border-radius: 50%; background: #5b7761; }
-.divider { color: #a0a59d; }
-.footer-link { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; border: 0; padding: 0 2px; background: transparent; color: var(--muted); font-size: inherit; }
+.footer-link { min-height: 44px; border: 0; padding: 0 2px; background: transparent; color: var(--muted); font-size: inherit; }
 .footer-link:hover { color: var(--blue); }
 .chat { width: min(100%, 790px); margin: auto; overflow: hidden; }
 .chathead, .prompt, .chatfoot { padding: 18px 24px; }
 .chathead, .prompt { display: flex; justify-content: space-between; align-items: center; gap: 14px; border-bottom: 1px solid var(--line); }
+.chat-topic { display: flex; align-items: center; gap: 8px; }
+#peerFlag { flex: none; border-radius: 2px; object-fit: cover; }
 .chathead h2 { margin-top: 4px; font-size: 1.52rem; }
 .chat-actions { display: flex; gap: 6px; flex: none; }
 #report { color: #88432f; }
@@ -91,7 +95,7 @@ footer > span { display: inline-flex; align-items: center; gap: 9px; }
 .prompt p { margin-top: 5px; color: #323450; font-size: 1rem; }
 .prompt button { flex: none; }
 .empty { padding: clamp(40px,8vh,80px) 20px; text-align: center; }
-.waiting-icon { display: grid; place-items: center; width: 60px; height: 60px; margin: 0 auto 18px; border-radius: 18px; background: var(--tint); color: var(--blue); }
+.waiting-icon { display: grid; place-items: center; width: 32px; height: 32px; margin: 0 auto 14px; color: var(--blue); }
 .waiting-icon .icon { width: 32px; height: 32px; }
 .empty h3 { font-size: 1.55rem; }
 .empty p { max-width: 43ch; margin: 10px auto 0; }
@@ -109,11 +113,12 @@ footer > span { display: inline-flex; align-items: center; gap: 9px; }
 #compose { display: flex; gap: 8px; }
 #message { min-width: 0; width: 100%; border: 1px solid #b8bcb7; border-radius: 9px; background: #fff; padding: 10px 12px; color: var(--ink); cursor: text; }
 .chatfoot > small { margin-top: 8px; }
-dialog { width: min(calc(100% - 32px), 510px); max-height: 85dvh; padding: 25px; border: 1px solid var(--line); border-radius: 19px; background: var(--surface); color: var(--ink); box-shadow: 0 12px 50px #1a20332a; }
+dialog { width: min(calc(100% - 32px), 510px); max-height: 85dvh; overscroll-behavior: contain; padding: 25px; border: 1px solid var(--line); border-radius: 19px; background: var(--surface); color: var(--ink); box-shadow: 0 12px 50px #1a20332a; }
 dialog::backdrop { background: #1d23375c; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
 dialog h2 { font-size: 1.6rem; }
-dialog p { margin-top: 13px; }
+dialog p { margin-top: 10px; }
+dialog h3 { margin-top: 18px; font-size: 1rem; letter-spacing: 0; }
 dialog label { display: block; margin: 18px 0 4px; font-weight: 650; }
 dialog select { display: block; width: 100%; min-height: 44px; margin-bottom: 16px; padding: 8px; color: var(--ink); background: white; border: 1px solid #a8afa7; border-radius: 8px; }
 @media (max-width: 800px) {
@@ -131,8 +136,6 @@ dialog select { display: block; width: 100%; min-height: 44px; margin-bottom: 16
   .lobby { grid-template-columns: 1fr; gap: 22px; }
   h1 { font-size: clamp(2.48rem,9.9vw,3.5rem); margin: 10px 0 12px; }
   .intro > p { max-width: 36ch; font-size: .91rem; line-height: 1.4; }
-  .intro .eyebrow { font-size: .66rem; }
-  .intro .eyebrow .icon { width: 18px; height: 18px; }
   .illus { width: min(88%, 320px); margin: 12px 0 0; aspect-ratio: 4.7; }
   #join { padding: 20px; border-radius: 17px; }
   #join h2 { font-size: 1.52rem; }
@@ -141,20 +144,20 @@ dialog select { display: block; width: 100%; min-height: 44px; margin-bottom: 16
   .topic-icon { width: 37px; height: 37px; border-radius: 10px; }
   .topic-icon .icon { width: 22px; height: 22px; }
   .topic-copy strong { font-size: .98rem; }
-  .topic-copy > span { font-size: .76rem; }
+  .topic-copy > span { font-size: .8rem; }
   .age { margin: 11px 0 8px; font-size: .82rem; }
   .join-action { min-height: 46px; }
-  .privacy-note { margin-top: 9px; font-size: .74rem; }
+  .privacy-note { margin-top: 9px; font-size: .82rem; }
   footer { min-height: 53px; font-size: .77rem; }
   main:has(.chat:not([hidden])) { align-items: start; padding: 14px 0; }
-  .chat { border-radius: 15px; }
+  .chat { margin: 0 auto; border-radius: 15px; }
   .chathead, .prompt, .chatfoot { padding: 12px; }
   .chathead h2 { font-size: 1.18rem; }
-  .chathead .eyebrow, .prompt .eyebrow { font-size: .65rem; }
+  .chathead .eyebrow, .prompt .eyebrow { font-size: .75rem; }
   .chathead .ghost, .prompt .ghost { font-size: .82rem; padding-inline: 10px; }
   .prompt p { font-size: .9rem; }
   #log { height: clamp(165px, calc(100dvh - 400px), 510px); padding: 13px; }
-  .chatfoot > small { font-size: .72rem; }
+  .chatfoot > small { font-size: .8rem; }
   #send .icon { display: none; }
 }
 @media (max-width: 360px) {
@@ -163,5 +166,4 @@ dialog select { display: block; width: 100%; min-height: 44px; margin-bottom: 16
   #join { padding: 16px; }
   .chathead { gap: 5px; }
   .chat-actions { gap: 3px; }
-  .topic-copy > span { font-size: .73rem; }
 }

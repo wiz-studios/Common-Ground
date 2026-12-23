@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { createHandler } from './server/http.js';
+import { flagCodes } from './server/country.js';
 import { migrate } from './server/migrate.js';
 import { securityHeaders } from './server/response.js';
 import { adaptDatabase } from './server/turso.js';
@@ -20,18 +21,19 @@ export async function setup() {
   }
 }
 
-export async function startLocal(port = 0) {
+export async function startLocal(port = 0, { getCountry } = {}) {
   const assets = new Map();
   for (const [path, file, type] of [
     ['/', 'index.html', 'text/html; charset=utf-8'],
     ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
     ['/style.css', 'style.css', 'text/css; charset=utf-8'],
     ['/phone-line.webp', 'phone-line.webp', 'image/webp'],
+    ['/flags/LICENSE.txt', 'flags/LICENSE.txt', 'text/plain; charset=utf-8'],
   ]) {
     assets.set(path, { body: await readFile(new URL('./dist/' + file, import.meta.url)), type });
   }
   const { db, close } = await setup();
-  const handle = createHandler(() => db);
+  const handle = createHandler(() => db, undefined, getCountry);
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://' + req.headers.host);
@@ -48,7 +50,11 @@ export async function startLocal(port = 0) {
         return;
       }
 
-      const asset = assets.get(url.pathname);
+      const flag = /^\/flags\/([a-z]{2})\.svg$/.exec(url.pathname)?.[1];
+      const asset = assets.get(url.pathname) ?? (flagCodes.has(flag) ? {
+        body: await readFile(new URL('./dist' + url.pathname, import.meta.url)),
+        type: 'image/svg+xml',
+      } : null);
       if (!asset) {
         res.writeHead(404, securityHeaders).end('Not found');
       } else if (req.method !== 'GET' && req.method !== 'HEAD') {

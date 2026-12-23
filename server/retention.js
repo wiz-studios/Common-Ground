@@ -1,7 +1,7 @@
 export const grace = 45_000;
 
 const hour = 3_600_000;
-const reportLifetime = 30 * 24 * hour;
+export const reportLifetime = 30 * 24 * hour;
 
 export function retentionStatements(db, now) {
   const expired = now - hour;

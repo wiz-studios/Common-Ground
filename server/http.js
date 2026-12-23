@@ -6,7 +6,7 @@ import { json } from './response.js';
 
 const actions = new Set(['join', 'state', 'send', 'leave', 'report', 'retention']);
 
-export function createHandler(getDatabase, getCronSecret = () => undefined) {
+export function createHandler(getDatabase, getCronSecret = () => undefined, getCountry = () => null) {
   return async function handle(request) {
     const url = new URL(request.url);
     // Accept the public path and the destination used by Vercel rewrites.
@@ -32,7 +32,7 @@ export function createHandler(getDatabase, getCronSecret = () => undefined) {
         await db.batch(retentionStatements(db, Date.now()));
         return json({ ok: true });
       }
-      return await chat(request, getDatabase, action, url.origin);
+      return await chat(request, getDatabase, action, url.origin, getCountry);
     } catch {
       // Request bodies, tokens, connection URLs and SDK errors stay out of logs.
       console.error('Common Ground request failed', action);

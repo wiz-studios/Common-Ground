@@ -1,6 +1,6 @@
 # Common Ground
 
-Common Ground is an anonymous, one-to-one text chat for adults. Choose **Just Chatting**, **Music**, or **Football**, confirm you’re 18 or older, and wait for someone who chose the same topic. Each pair gets an optional question they can edit before sending. Chat starts without a profile. You can choose to share your country flag with your next match.
+Common Ground is an anonymous, one-to-one text chat for adults. Choose **Just Chatting**, **Music**, or **Football**, confirm you’re 18 or older, and wait for someone who chose the same topic. Each pair gets an optional icebreaker above the conversation. Chat starts without a profile. When available, a country flag appears beside the topic in a matched chat.
 
 ## Run locally
 
@@ -49,12 +49,12 @@ A room remains available for **45 seconds** after a participant’s last check-i
 
 Messages pass through the server in readable form. The app provides no end-to-end encryption. Its own database contains no profiles, coordinates, IP-address fields, or read receipts.
 
-Country flags are optional and apply to the next match only. If someone opts in, the app reads Vercel’s IP-derived country code and shows the corresponding flag to their match. The estimate can reflect VPNs or other network routing. The app uses the selected topic for matching. It uses only the country code for the flag and keeps GPS permission disabled. Enable automatic exposure of system environment variables in the Vercel project so the function can identify the Vercel runtime. Flag assets are served from the same origin. [Vercel request headers](https://vercel.com/docs/headers/request-headers) and [flag artwork license](https://github.com/lipis/flag-icons/blob/main/LICENSE)
+The app uses Vercel’s IP-derived country code to show a flag to each matched partner when the estimate is available. The estimate can reflect VPNs or other network routing. The app uses the selected topic for matching. It uses only the country code for the flag and keeps GPS permission disabled. Enable automatic exposure of system environment variables in the Vercel project so the function can identify the Vercel runtime. Flag assets are served from the same origin. [Vercel request headers](https://vercel.com/docs/headers/request-headers) and [flag artwork license](https://github.com/lipis/flag-icons/blob/main/LICENSE)
 
 | Data | What is kept and when it is cleared |
 | --- | --- |
 | Browser session | A random key in tab session storage and the active topic and room for recovery. Message text stays in page memory. |
-| Server session | A hash of the key, topic, queue and last-seen times, room membership, end flag, and acknowledgment cursor. An opted-in session also stores its country code until it ends. Joins and scheduled cleanup remove sessions idle for more than one hour. |
+| Server session | A hash of the key, topic, queue and last-seen times, room membership, end flag, and acknowledgment cursor. A session with an available country estimate stores its country code until it ends. Joins and scheduled cleanup remove sessions idle for more than one hour. |
 | Messages | Text, sender hash, room ID, message ID, retry key, and time. Leave, report, and detected room expiry delete the room’s messages. Joins and scheduled cleanup also remove abandoned messages older than one hour. Active rooms keep retry keys for the life of the room. |
 | Reports | Reason, both session hashes, room ID, and time. Report records contain no transcript. The two session keys cannot match again while the report is retained. Joins and scheduled cleanup remove reports older than 30 days. |
 
@@ -62,9 +62,9 @@ The one-hour and 30-day thresholds determine when records are eligible for delet
 
 ## Verification
 
-`npm test` exercises the libSQL adapter and the production request handler using local SQLite. It covers matching and competing requests through separate database clients, reconnection, retry deduplication, room access, report closure, body and rate limits, scheduled retention authorization, static serving, optional flag visibility, and migration upgrades and rollback.
+`npm test` exercises the libSQL adapter and the production request handler using local SQLite. It covers matching and competing requests through separate database clients, reconnection, retry deduplication, room access, report closure, body and rate limits, scheduled retention authorization, static serving, default flag visibility and unknown-country handling, and migration upgrades and rollback.
 
-The browser suite uses three independent browser sessions at phone viewport sizes. It exercises topic selection, waiting and cancel, the icebreaker, acknowledgment timing, a lost send response, refresh recovery, reconnection, isolation from unrelated visitors, leave, and reporting.
+The browser suite covers topic selection, waiting and cancel, the icebreaker hint, acknowledgment timing, a lost send response, refresh recovery, reconnection, isolation from unrelated visitors, leave, and reporting. At 320px and 390px it simulates both layout viewport and visual viewport keyboard resizing, checks the composer and footer, and verifies internal scrolling with a long conversation.
 
 ```sh
 npx playwright install chromium
@@ -103,7 +103,7 @@ The command shows the report ID, time, and selected reason. Suspected underage p
 - Assign a report reviewer and backup, agree how often to review reports and who handles escalations, and provide a monitored safety contact. Document who can access database records, logs, and backups and how long those are kept.
 - Confirm the age-assurance and privacy obligations for the intended audience before public promotion. The current age check is self-attestation. Add abuse controls that survive session rotation. The current chat limits are 500 characters per message, eight new messages per sender in ten seconds, and 400 messages per room.
 - Verify the scheduled retention run in Vercel. Test on physical iOS and Android devices with keyboard use, sleep and wake, and network changes.
-- Verify the country flag on a Vercel preview with two independent sessions. A participant who opts in shares a flag only with their match.
+- Verify the country flag on a Vercel preview with two independent sessions. The app shows an available country flag only to the matched partner.
 
 <details>
 <summary>Lobby illustration</summary>

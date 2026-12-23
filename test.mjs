@@ -88,7 +88,7 @@ test('two people match, delivery is explicit, unrelated sessions stay isolated, 
   assert.equal((await state(a)).state, 'waiting');
 });
 
-test('country flags are opt-in, visible only to a match, and independent of matching', async t => {
+test('available country flags are shown by default only to the match', async t => {
   const {env: {db}} = await fixture(t);
   let lookups = 0;
   const {req, state} = requests(createHandler(() => db, undefined, request => {
@@ -100,20 +100,20 @@ test('country flags are opt-in, visible only to a match, and independent of matc
     'x-vercel-ip-country': country, 'x-vercel-ip-city': 'ignored',
   });
 
-  assert.equal((await join(a, 'music', {shareCountry: true, country: 'US'}, 'ke'))[0], 200);
+  assert.equal((await join(a, 'music', {country: 'US'}, 'ke'))[0], 200);
   assert.deepEqual(await state(a), {state: 'waiting'});
-  assert.equal((await join(b, 'music', {shareCountry: true}, 'UG'))[0], 200);
+  assert.equal((await join(b, 'music', {}, 'UG'))[0], 200);
   const match = await state(a);
   assert.equal(match.state, 'matched');
   assert.equal(match.peerCountry, 'UG');
   assert.equal((await state(b, {room: match.room})).peerCountry, 'KE');
 
-  assert.equal((await join(c, 'casual', {country: 'US'}, 'US'))[0], 200);
+  assert.equal((await join(c, 'casual', {shareCountry: false, country: 'US'}, 'US'))[0], 200);
   const [status, foreign] = await req('state', c, {room: match.room});
   assert.equal(status, 409);
   assert.equal(foreign.peerCountry, undefined);
   assert.equal(lookups, 2);
-  assert.equal((await join(d, 'casual', {shareCountry: true}, 'XX'))[0], 200);
+  assert.equal((await join(d, 'casual', {}, 'XX'))[0], 200);
   const other = await state(c);
   assert.equal(other.state, 'matched');
   assert.equal(other.peerCountry, null);

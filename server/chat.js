@@ -193,6 +193,8 @@ export async function chat(request, getDatabase, action, origin, getCountry) {
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   const now = Date.now();
   const id = createHash('sha256').update(body.token).digest('hex');
-  const country = action === 'join' && body.shareCountry === true ? countryCode(getCountry(request)) : null;
+  // An older page can still have an explicit choice to withhold the flag.
+  const showFlag = body.shareCountry === undefined || body.shareCountry === true;
+  const country = action === 'join' && showFlag ? countryCode(getCountry(request)) : null;
   return actions[action](db, query, { id, body, room, country, now, cutoff: now - grace });
 }

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <meta name="description" content="Anonymous, topic-matched text chat for adults.">
   <title>Common Ground · Start with something in common</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect x='2' y='3' width='29' height='24' rx='9' fill='%233e46aa'/%3E%3Cpath d='M7 22v10l11-8' fill='%233e46aa'/%3E%3C/svg%3E">
@@ -19,7 +19,6 @@
   <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4.5 12h14M13 5.8l6.3 6.2-6.3 6.2"/></symbol>
   <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8.5 10V7a3.5 3.5 0 1 1 7 0v3m-3.5 4v2"/></symbol>
   <symbol id="icon-signal" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.3" fill="currentColor"/><path d="M8.1 8.5a5.2 5.2 0 0 0 0 7m7.8-7a5.2 5.2 0 0 1 0 7M5.2 5.6a9.2 9.2 0 0 0 0 12.8m13.6-12.8a9.2 9.2 0 0 1 0 12.8"/></symbol>
-  <symbol id="icon-spark" viewBox="0 0 24 24"><path d="m12 3 2.3 6.7L21 12l-6.7 2.3L12 21l-2.3-6.7L3 12l6.7-2.3Z"/></symbol>
 </svg>
 <div class="frame">
   <header>
@@ -45,13 +44,9 @@
           <!-- topic options -->
         </fieldset>
         <label class="age"><input type="checkbox" id="adult" required><span>I’m 18 or older and agree to be respectful.</span></label>
-        <label class="age share-country">
-          <input type="checkbox" id="shareCountry" aria-labelledby="shareCountryLabel" aria-describedby="countryHelp">
-          <span><span id="shareCountryLabel">Share my country flag</span><small id="countryHelp">Estimated from your connection and visible to your next match.</small></span>
-        </label>
         <button class="primary join-action" id="joinButton">Find a match<svg class="icon" aria-hidden="true"><use href="#icon-arrow"></use></svg></button>
         <p class="error" id="lobbyMsg" role="status" hidden></p>
-        <small class="privacy-note"><svg class="icon" aria-hidden="true"><use href="#icon-lock"></use></svg>Chat without a profile.</small>
+        <small class="privacy-note"><svg class="icon" aria-hidden="true"><use href="#icon-lock"></use></svg>Your match can see your country flag when available.</small>
       </form>
     </section>
 
@@ -70,10 +65,7 @@
         <button class="primary" id="again" hidden>Find another match</button>
       </div>
       <div id="live" hidden>
-        <div class="prompt">
-          <div><div class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#icon-spark"></use></svg>Optional icebreaker</div><p id="prompt"></p></div>
-          <button class="ghost" id="use">Use prompt</button>
-        </div>
+        <p class="prompt"><strong>Optional icebreaker</strong> <span id="prompt"></span></p>
         <div id="log" role="log" aria-label="Conversation" aria-live="polite" tabindex="0"></div>
         <div class="chatfoot">
           <p class="error" id="chatMsg" role="status" hidden></p>

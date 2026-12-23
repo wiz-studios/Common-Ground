@@ -68,7 +68,7 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   t.diagnostic('Different topics waited; cancellation returned to the picker.');
   assert.equal(await a.locator('#peerFlag').isVisible(), false);
   await b.context().setExtraHTTPHeaders({'x-test-country': 'KE'});
-  await b.getByRole('checkbox', {name: 'Share my country flag'}).check();
+
   await choose(b, 'Music');
   for (const page of [a, b]) await heading(page, 'You’re matched');
   const room = await currentRoom(a);
@@ -80,15 +80,16 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   await a.waitForFunction(() => document.getElementById('peerFlag').naturalWidth > 0);
   assert.equal(await flag.getAttribute('src'), '/flags/ke.svg');
   assert.equal(await b.locator('#peerFlag').isVisible(), false);
-  assert.equal(await b.locator('#shareCountry').isChecked(), false);
+
   await choose(c, 'Music');
   assert.equal((await nextState(c)).state, 'waiting');
 
   const joinsBeforeDrop = joinRequests.get(b);
   await b.context().setOffline(true);
   await heading(b, 'Reconnecting…');
-  await a.getByRole('button', {name: 'Use prompt'}).click();
-  assert.equal(await a.locator('#message').inputValue(), 'What’s a song you never skip?');
+  assert.equal(await a.locator('#prompt').textContent(), 'What’s a song you never skip?');
+  assert.equal(await a.getByRole('button', {name: 'Use prompt'}).count(), 0);
+  assert.equal(await a.locator('#message').inputValue(), '');
   assert.equal(await a.locator('#log .bubble').count(), 0);
   const first = 'What’s a song you never skip on the way home?';
   const held = Promise.withResolvers();
@@ -117,7 +118,7 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   await row(b, first).waitFor();
   assert.equal(await currentRoom(b), room);
   assert.equal(joinRequests.get(b), joinsBeforeDrop);
-  t.diagnostic('Edited icebreaker sent. An offline peer kept it at Sent, then acknowledged it in the same room. Refresh also resumed without joining.');
+  t.diagnostic('The icebreaker stayed above the thread. A sent message was acknowledged after reconnecting, and refresh resumed the same room.');
 
   const reply = 'That bass line <3';
   await send(b, reply);
@@ -202,4 +203,138 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   for (const page of [a, b]) assert.equal((await nextState(page)).state, 'waiting');
   assert.deepEqual(errors, []);
   t.diagnostic('Leave ended both browsers. Reporting ended the next chat and kept the reported sessions apart.');
+});
+
+
+async function assertPhoneLayout(page, width, label) {
+  const layout = await page.evaluate(() => {
+    const viewport = window.visualViewport;
+    const top = viewport.offsetTop;
+    const bottom = top + viewport.height;
+    const contained = ['header', '.chathead', '.prompt', '#log', '#compose', 'footer'].every(selector => {
+      const bounds = document.querySelector(selector).getBoundingClientRect();
+      return bounds.top >= top - 1 && bounds.bottom <= bottom + 1
+        && bounds.left >= -1 && bounds.right <= innerWidth + 1;
+    });
+    const targets = ['#safety', '#report', '#leave', '#message', '#send', '#help'].map(selector => {
+      const {width, height} = document.querySelector(selector).getBoundingClientRect();
+      return [width, height];
+    });
+    return {
+      contained,
+      targets,
+      viewportWidth: innerWidth,
+      verticalOverflow: document.scrollingElement.scrollHeight > innerHeight + 1 || scrollY !== 0,
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
+      threadHeight: document.querySelector('#log').clientHeight,
+    };
+  });
+  assert.equal(layout.viewportWidth, width, label);
+  assert.equal(layout.contained, true, label + ' fits within the visible viewport');
+  assert.equal(layout.verticalOverflow, false, label + ' has no page scrolling');
+  assert.equal(layout.horizontalOverflow, false, label + ' has no horizontal overflow');
+  assert.ok(layout.threadHeight >= 40, label + ' keeps room for the conversation (' + layout.threadHeight + 'px)');
+  for (const [targetWidth, height] of layout.targets) {
+    assert.ok(targetWidth >= 44 && height >= 44, label + ' keeps controls tappable');
+  }
+}
+
+// Chromium can shrink the layout viewport. Other mobile browsers can leave it
+// intact while shrinking and offsetting only the visible viewport.
+async function useVisualKeyboard(page, height) {
+  await page.evaluate(height => {
+    const viewport = window.visualViewport;
+    if (height === null) {
+      delete viewport.height;
+      delete viewport.offsetTop;
+    } else {
+      Object.defineProperties(viewport, {
+        height: {value: height, configurable: true},
+        offsetTop: {value: 18, configurable: true},
+      });
+    }
+    viewport.dispatchEvent(new Event('resize'));
+  }, height);
+}
+
+test('320px and 390px chat layouts keep controls visible across keyboard resizing and long threads', {timeout: 120_000}, async t => {
+  const browser = await chromium.launch({channel: process.env.CG_BROWSER_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const server = await startLocal(0, {getCountry: request => request.headers.get('x-test-country')});
+  t.after(() => new Promise(done => { server.close(done); server.closeAllConnections(); }));
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const phones = [{width: 320, height: 690, keyboard: 300}, {width: 390, height: 844, keyboard: 390}];
+  for (const phone of phones) {
+    phone.page = await browser.newPage({
+      viewport: {width: phone.width, height: phone.height},
+      isMobile: true,
+      hasTouch: true,
+      extraHTTPHeaders: phone.width === 390 ? {'x-test-country': 'KE'} : {},
+    });
+    phone.page.setDefaultTimeout(14_000);
+    await phone.page.goto(url);
+    await choose(phone.page, 'Just Chatting');
+  }
+  const [{page: a}, {page: b}] = phones;
+  for (const {page} of phones) assert.equal(await page.locator('#log .bubble').count(), 0);
+  for (const {page, width, height, keyboard} of phones) {
+    await heading(page, 'You’re matched');
+    await assertPhoneLayout(page, width, 'Short chat at ' + width + 'px');
+    assert.equal(await page.locator('.prompt #prompt').count(), 1);
+    await page.locator('#message').focus();
+    await page.setViewportSize({width, height: keyboard});
+    await assertPhoneLayout(page, width, 'Short chat with a resized layout viewport');
+    await page.setViewportSize({width, height});
+    await useVisualKeyboard(page, keyboard);
+    await assertPhoneLayout(page, width, 'Short chat with a visual-only keyboard');
+    await useVisualKeyboard(page, null);
+  }
+  await a.getByRole('img', {name: 'Your match’s country flag for Kenya'}).waitFor();
+  assert.equal(await b.locator('#peerFlag').isVisible(), false);
+
+  const history = Array.from({length: 8}, (_, index) =>
+    'Message ' + (index + 1) + ' · ' + 'There is plenty to talk about when you find something in common. '.repeat(3));
+  for (const [index, text] of history.entries()) await send(index % 2 ? a : b, text);
+  for (const {page, width, height, keyboard} of phones) {
+    await row(page, history[7]).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('#log .bubble').length === 8);
+    const thread = page.getByRole('log');
+    assert.equal(await thread.getByText(await page.locator('#prompt').textContent(), {exact: true}).count(), 0);
+    await assertPhoneLayout(page, width, 'Long chat at ' + width + 'px');
+    assert.equal(await thread.evaluate(el => el.scrollHeight > el.clientHeight), true);
+    await page.locator('#message').focus();
+    await page.setViewportSize({width, height: keyboard});
+    await assertPhoneLayout(page, width, 'Long chat with a resized layout viewport');
+    await page.setViewportSize({width, height});
+    await useVisualKeyboard(page, keyboard);
+    await assertPhoneLayout(page, width, 'Long chat with a visual-only keyboard');
+    await thread.evaluate(el => { el.scrollTop = 0; });
+    await assertPhoneLayout(page, width, 'After scrolling the thread to the oldest message');
+    await page.getByRole('button', {name: 'Safety & privacy'}).click();
+    const safety = page.getByRole('dialog', {name: 'Safety & privacy'});
+    await safety.waitFor();
+    assert.ok(await safety.evaluate(dialog => dialog.getBoundingClientRect().bottom <= window.visualViewport.height + window.visualViewport.offsetTop));
+    await safety.getByRole('button', {name: 'Close'}).click();
+  }
+
+  await send(a, 'Sending at 320px with the keyboard open');
+  await row(b, 'Sending at 320px with the keyboard open').waitFor();
+  await send(b, 'Sending at 390px with the keyboard open');
+  await row(a, 'Sending at 390px with the keyboard open').waitFor();
+  await a.getByRole('button', {name: 'Leave', exact: true}).click();
+  for (const {page} of phones) {
+    await heading(page, 'Chat ended');
+    assert.equal(await page.locator('#peerFlag').isVisible(), false);
+    assert.equal(await page.locator('.prompt').isVisible(), false);
+    await useVisualKeyboard(page, null);
+    await page.getByRole('button', {name: 'Find another match'}).click();
+  }
+  for (const {page} of phones) await heading(page, 'You’re matched');
+  await useVisualKeyboard(b, phones[1].keyboard);
+  await b.getByRole('button', {name: 'Report', exact: true}).click();
+  const report = b.getByRole('dialog', {name: 'Report & leave'});
+  await report.getByLabel('Reason for reporting').selectOption('spam');
+  await report.getByRole('button', {name: 'Submit report & leave'}).click();
+  for (const {page} of phones) await heading(page, 'Chat ended');
+  await b.getByText('Report recorded.', {exact: false}).waitFor();
 });

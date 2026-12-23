@@ -40,9 +40,25 @@ function say(id, value) {
   set(id, value);
   $(id).hidden = !value;
 }
+function fitChatViewport() {
+  if ($('chat').hidden) return;
+  // Some mobile browsers only shrink the visual viewport when the keyboard opens.
+  const viewport = window.visualViewport;
+  const log = $('log');
+  const followLatest = log.scrollHeight - log.scrollTop - log.clientHeight < 75;
+  const height = viewport?.height ?? window.innerHeight;
+  const style = document.documentElement.style;
+  document.body.classList.toggle('compact-chat', height <= 420);
+  style.setProperty('--chat-height', height + 'px');
+  style.setProperty('--chat-top', (viewport?.offsetTop ?? 0) + 'px');
+  if (followLatest) log.scrollTop = log.scrollHeight;
+}
+
 function view(inChat) {
   $('lobby').hidden = inChat;
   $('chat').hidden = !inChat;
+  document.body.classList.toggle('chat-screen', inChat);
+  fitChatViewport();
 }
 function plan(ms) {
   clearTimeout(timer);
@@ -248,8 +264,7 @@ async function start(t) {
   $('joinButton').disabled = $('again').disabled = true;
   say('lobbyMsg', '');
   try {
-    await api('join', {topic: t, adult: $('adult').checked, shareCountry: $('shareCountry').checked});
-    $('shareCountry').checked = false;
+    await api('join', {topic: t, adult: $('adult').checked});
     enter(t);
   } catch (error) {
     view(false);
@@ -292,11 +307,6 @@ $('leave').onclick = () => active ? endChat() : showTopics();
 function updateSend() {
   $('send').disabled = !$('message').value.trim();
 }
-$('use').onclick = () => {
-  $('message').value = ideas.get(topic).prompt;
-  updateSend();
-  $('message').focus();
-};
 $('message').oninput = updateSend;
 $('compose').onsubmit = event => {
   event.preventDefault();
@@ -308,6 +318,9 @@ $('compose').onsubmit = event => {
   $('log').scrollTop = $('log').scrollHeight;
   transmit(entry);
 };
+window.addEventListener('resize', fitChatViewport);
+window.visualViewport?.addEventListener('resize', fitChatViewport);
+window.visualViewport?.addEventListener('scroll', fitChatViewport);
 window.addEventListener('online', () => plan(0));
 window.addEventListener('offline', () => { if (active) set('state', 'Reconnecting…'); });
 
@@ -332,12 +345,12 @@ function helpSection(parent, title, text) {
 $('closeInfo').onclick = () => dialog.close();
 $('safety').onclick = () => modal('Safety & privacy', el => {
   helpSection(el, 'Chat safely', 'Common Ground is for adults 18 and over. Keep your address, contact details, and payment information out of chat. Leave whenever you want. Use Report for harassment, unwanted sexual messages, scams, or if you think your match is under 18.');
-  helpSection(el, 'What your match sees', 'Your match sees your topic and messages. If you share a flag, it reflects the estimated country of your internet connection. Matching uses your topic. Common Ground uses a random session key to reconnect you and processes messages as readable text.');
-  helpSection(el, 'What we keep', 'Leaving, reporting, or detected room expiry clears the conversation. We clear shared country codes when a chat closes. Abandoned messages and idle sessions are eligible for cleanup after one hour. Reports keep the reason, room ID, session identifiers, and time. They become eligible for deletion after 30 days.');
+  helpSection(el, 'What your match sees', 'Your match sees your topic and messages. When we can estimate the country of your internet connection, your match sees its flag. Matching uses your topic. Common Ground uses a random session key to reconnect you and processes messages as readable text.');
+  helpSection(el, 'What we keep', 'Leaving, reporting, or detected room expiry clears the conversation. We clear country codes when a chat closes. Abandoned messages and idle sessions are eligible for cleanup after one hour. Reports keep the reason, room ID, session identifiers, and time. They become eligible for deletion after 30 days.');
 });
 $('help').onclick = () => modal('How it works', el => {
   paragraph(el, 'Choose a topic and confirm you’re at least 18. Common Ground pairs you with one person who chose the same topic. You can wait or cancel your search.');
-  paragraph(el, 'If you lose your connection, return to the same tab within 45 seconds of your last check-in to try to rejoin the conversation.');
+  paragraph(el, 'If you lose your connection, return to the same tab within 45 seconds of your last check-in to try to rejoin the conversation. Delivered means the other browser received your message.');
 });
 $('report').onclick = () => modal('Report & leave', el => {
   paragraph(el, 'Reporting ends the chat for both people and prevents these two sessions from matching again while the report is kept. The report records the reason. The conversation is deleted.');

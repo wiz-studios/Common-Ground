@@ -16,7 +16,10 @@ export async function moderation(request, db) {
     if (typeof body?.room !== 'string' || typeof body.reviewed !== 'boolean') {
       return json({error: 'Choose a report and a review status.'}, 400);
     }
-    const update = await db.prepare('UPDATE reports SET reviewed_at=? WHERE room=? AND ts>=?')
+    const sql = body.kind === 'note'
+      ? 'UPDATE safety_notes SET reviewed_at=? WHERE id=? AND ts>=?'
+      : 'UPDATE reports SET reviewed_at=? WHERE room=? AND ts>=?';
+    const update = await db.prepare(sql)
       .bind(body.reviewed ? now : null, body.room, now - reportLifetime).run();
     return update.meta.changes ? json({ok: true}) : json({error: 'Report unavailable.'}, 404);
   }
@@ -34,11 +37,15 @@ export async function moderation(request, db) {
       ) SELECT COUNT(*) AS matches,ROUND(AVG(wait_ms)/2) AS averageWaitMs,
       ROUND(AVG(MAX(0,ended-started))) AS averageDurationMs FROM chats`)
       .bind(grace, now - grace, now - week).first(),
-    db.prepare(`SELECT room,reason,ts,reviewed_at FROM reports
-      WHERE ts>=? AND reviewed_at IS ${reviewed ? 'NOT NULL' : 'NULL'}
-      ORDER BY ts DESC,room DESC LIMIT ? OFFSET ?`)
-      .bind(now - reportLifetime, pageSize + 1, page * pageSize).all(),
+    db.prepare(`SELECT * FROM (
+        SELECT room,reason,ts,reviewed_at,NULL AS note FROM reports WHERE ts>=?
+        UNION ALL
+        SELECT id AS room,'note' AS reason,ts,reviewed_at,note FROM safety_notes WHERE ts>=?
+      ) WHERE reviewed_at IS ${reviewed ? 'NOT NULL' : 'NULL'}
+      ORDER BY (reason='underage') DESC, ts DESC, room DESC LIMIT ? OFFSET ?`)
+      .bind(now - reportLifetime, now - reportLifetime, pageSize + 1, page * pageSize).all(),
   ]);
-  return json({metrics: {...active, ...stats}, reports: reports.results.slice(0, pageSize),
+  return json({metrics: {...active, ...stats}, reports: reports.results.slice(0, pageSize).map(({note, ...row}) =>
+    note === null ? row : {...row, note}),
     more: reports.results.length > pageSize});
 }

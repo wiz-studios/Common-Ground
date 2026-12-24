@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { topicChoices } from '../worker/topics.js';
 import { json, limitedBody } from './response.js';
 import { countryCode } from './country.js';
+import { limitNetwork, networkKey, safetyNote } from './safety.js';
 import { pair } from './activity.js';
 import { grace, retentionStatements } from './retention.js';
 
@@ -157,7 +158,7 @@ async function send(db, query, { id, body, room, now, cutoff }) {
 }
 
 const actions = {
-  join, state, leave, send,
+  join, state, leave, send, safety: safetyNote,
   report: (db, query, context) => endForSafety(db, query, context, true),
   block: (db, query, context) => endForSafety(db, query, context, false),
 };
@@ -192,11 +193,20 @@ export async function chat(request, getDatabase, action, origin, getCountry) {
     if (!body.text.trim() || body.text.trim().length > 500) return json({ error: 'Use 1–500 characters.' }, 400);
   }
 
+  if (action === 'safety' && (typeof body.note !== 'string' || !body.note.trim() ||
+      body.note.trim().length > 400 || body.note.includes('\0'))) {
+    return json({error: 'Write a note of 1–400 characters.'}, 400);
+  }
   const db = getDatabase();
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   const now = Date.now();
   const id = createHash('sha256').update(body.token).digest('hex');
-  const browser = action === 'join' && typeof body.browser === 'string' && tokenPattern.test(body.browser)
+  if (action === 'join' || action === 'safety') {
+    if (!await limitNetwork(db, action, networkKey(request, now), now)) {
+      return json({error: 'Too many requests from this network. Try again in a minute.'}, 429, {'retry-after': '60'});
+    }
+  }
+  const browser = (action === 'join' || action === 'safety') && typeof body.browser === 'string' && tokenPattern.test(body.browser)
     ? createHash('sha256').update('browser:' + body.browser).digest('hex') : id;
   // An older page can still have an explicit choice to withhold the flag.
   const showFlag = body.shareCountry === undefined || body.shareCountry === true;

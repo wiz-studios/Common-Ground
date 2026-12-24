@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const reasons = {
   harassment: 'Harassment', sexual: 'Unwanted sexual messages', spam: 'Spam or scam',
-  underage: 'Possible underage participant', other: 'Other',
+  note: 'Private safety note', underage: 'Possible underage participant', other: 'Other',
 };
 let key = '';
 let page = 0;
@@ -42,11 +42,17 @@ function renderReport(report) {
   const reference = document.createElement('small');
   reference.textContent = 'Report ' + report.room.slice(0, 8);
   details.append(label, time, reference);
+  if (report.reason === 'note') {
+    const text = document.createElement('p');
+    text.className = 'note-text';
+    text.textContent = report.note;
+    details.append(text);
+  }
   const action = document.createElement('button');
   const open = report.reviewed_at === null;
   action.textContent = open ? 'Mark reviewed' : 'Reopen';
   action.className = 'ghost';
-  action.onclick = () => load({room: report.room, reviewed: open});
+  action.onclick = () => load({kind: report.reason === 'note' ? 'note' : 'report', room: report.room, reviewed: open});
   row.append(details, action);
   return row;
 }

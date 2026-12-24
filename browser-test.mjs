@@ -87,6 +87,8 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   assert.equal((await nextState(c)).state, 'waiting');
 
   const joinsBeforeDrop = joinRequests.get(b);
+  // Simulate a suspended tab and restoration around a network change.
+  await b.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true})));
   await b.context().setOffline(true);
   await heading(b, 'Reconnecting…');
   assert.equal(await a.getByText('Optional icebreaker', {exact: true}).count(), 0);
@@ -111,6 +113,7 @@ test('phone browsers wait, match, exchange receipts, recover, leave, and report 
   await heading(a, 'Your match is reconnecting…');
   assert.equal(await row(a, first).getByText('Delivered', {exact: true}).count(), 0);
   await b.context().setOffline(false);
+  await b.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})));
   await row(b, first).waitFor();
   await receipt(a, first, 'Delivered');
   assert.equal(await currentRoom(b), room);
@@ -441,6 +444,31 @@ test('lobby sharing, choosing an available topic, typing, blocking and moderator
   await admin.selectOption('#queue', 'reviewed');
   await admin.getByRole('button', {name: 'Reopen'}).click();
   await admin.getByText('No reviewed reports.').waitFor();
+  // A person outside a chat can reach the owner's private queue.
+  const note = '<b>Unsafe behavior</b> & a request for review';
+  await a.locator('#safety').click();
+  await a.locator('#safetyText').fill(note);
+  await useVisualKeyboard(a, 300);
+  await a.locator('#safetyText').evaluate(el => el.scrollIntoView({block: 'center'}));
+  const fits = await a.evaluate(() => {
+    const top = visualViewport.offsetTop;
+    const bottom = top + visualViewport.height;
+    const close = document.querySelector('#closeInfo').getBoundingClientRect();
+    const box = document.querySelector('#safetyText').getBoundingClientRect();
+    return close.top >= top && box.top >= close.bottom && box.bottom <= bottom;
+  });
+  assert.ok(fits, 'Visible keyboard leaves the safety field and Close button accessible');
+  await useVisualKeyboard(a, null);
+  await a.getByRole('button', {name: 'Send safety note'}).click();
+  await a.getByText('Your note is in the owner’s review queue.').waitFor();
+  await a.locator('#closeInfo').click();
+  await admin.selectOption('#queue', 'open');
+  const item = admin.locator('#reports li').filter({hasText: 'Private safety note'});
+  await item.waitFor();
+  assert.equal(await item.locator('.note-text').textContent(), note);
+  assert.equal(await item.locator('.note-text b').count(), 0);
+  await item.getByRole('button', {name: 'Mark reviewed'}).click();
+  await item.waitFor({state: 'hidden'});
   await admin.click('#logout');
   assert.equal(await admin.locator('#reports li').count(), 0);
   assert.equal(await admin.locator('#key').inputValue(), '');

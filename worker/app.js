@@ -119,7 +119,7 @@ function say(id, value) {
   $(id).hidden = !value;
 }
 function fitChatViewport() {
-  if ($('chat').hidden) return;
+  if ($('chat').hidden && !dialog.open) return;
   // Some mobile browsers only shrink the visual viewport when the keyboard opens.
   const viewport = window.visualViewport;
   const log = $('log');
@@ -129,7 +129,7 @@ function fitChatViewport() {
   document.body.classList.toggle('compact-chat', height <= 420);
   style.setProperty('--chat-height', height + 'px');
   style.setProperty('--chat-top', (viewport?.offsetTop ?? 0) + 'px');
-  if (followLatest) log.scrollTop = log.scrollHeight;
+  if (!$('chat').hidden && followLatest) log.scrollTop = log.scrollHeight;
 }
 
 function view(inChat) {
@@ -426,6 +426,12 @@ function refresh() {
   else presence();
 }
 window.addEventListener('online', refresh);
+window.addEventListener('pageshow', event => {
+  if (event.persisted) {
+    fitChatViewport();
+    refresh();
+  }
+});
 window.addEventListener('offline', () => { if (active) reconnect(); else say('online', ''); });
 document.addEventListener('visibilitychange', refresh);
 
@@ -435,6 +441,8 @@ function modal(title, build, kind = 'info') {
   $('infoBody').replaceChildren();
   build($('infoBody'));
   if (!dialog.open) dialog.showModal();
+  fitChatViewport();
+  dialog.scrollTop = 0;
 }
 function paragraph(parent, text) {
   const p = document.createElement('p');
@@ -494,13 +502,67 @@ $('block').onclick = () => modal('Block this match?', el => {
   el.append(button, note);
 }, 'block');
 
+function safetyForm(el) {
+  const form = document.createElement('form');
+  form.className = 'safety-note';
+  const label = document.createElement('label');
+  label.htmlFor = 'safetyText';
+  label.textContent = 'Send a private safety note';
+  const details = document.createElement('p');
+  details.id = 'safetyDetails';
+  details.textContent = 'For concerns outside a chat. Enter up to 400 characters. Omit personal details and chat text. Only your note is sent to the reviewer. Notes are eligible for deletion after 30 days. There’s no reply channel.';
+  const note = document.createElement('textarea');
+  note.id = 'safetyText';
+  note.rows = 4;
+  note.maxLength = 400;
+  note.required = true;
+  note.autocomplete = 'off';
+  note.setAttribute('aria-describedby', details.id);
+  const send = document.createElement('button');
+  send.className = 'primary';
+  send.textContent = 'Send safety note';
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (send.disabled) return;
+    send.disabled = true;
+    note.readOnly = true;
+    status.textContent = 'Sending…';
+    try {
+      await api('safety', {note: note.value.trim(), browser: browserKey()});
+      form.hidden = true;
+      note.value = '';
+      status.className = '';
+      status.textContent = 'Your note is in the owner’s review queue.';
+      status.tabIndex = -1;
+      status.focus();
+    } catch (error) {
+      status.className = 'error';
+      status.textContent = error.message;
+      send.disabled = false;
+      note.readOnly = false;
+    }
+  };
+  form.append(label, details, note, send);
+  el.append(form, status);
+}
+
+dialog.addEventListener('close', () => {
+  // Discard unsent notes when the user leaves the dialog.
+  if (dialog.dataset.kind === 'safety') $('infoBody').replaceChildren();
+});
+
 $('closeInfo').onclick = () => dialog.close();
 $('safety').onclick = () => modal('Safety & privacy', el => {
   helpSection(el, 'Chat safely', 'Common Ground is for adults 18 and over. Keep your address, contact details, and payment information out of chat. Leave whenever you want. Use Report for harassment, unwanted sexual messages, scams, or if you think your match is under 18.');
+  helpSection(el, 'Who reviews concerns', 'The owner checks reports and safety notes twice daily. This is not an emergency service. If there’s immediate danger, contact local emergency services. During a chat, Report ends the conversation and blocks the match.');
+  safetyForm(el);
   helpSection(el, 'What your match sees', 'Your match sees your topic, messages and when you’re typing. Drafts stay on your device. When we can estimate the country of your internet connection, your match sees its flag. Matching uses your topic. Common Ground uses a random session key to reconnect you and processes messages as readable text.');
-  helpSection(el, 'What we keep', 'Leaving, blocking, reporting, or detected room expiry clears the conversation. We clear country codes when a chat closes. Abandoned messages and idle sessions are eligible for cleanup after one hour. Reports keep the reason, room ID, session identifiers, and time. Reports, blocks and anonymous match timings expire after 30 days.');
-  helpSection(el, 'Blocking and spam', 'Block ends a chat without a report. A random browser key helps keep blocked browsers apart and limit spam across tabs. Clearing storage can reset it. We count active browsers searching or chatting, without sharing identities.');
-});
+  helpSection(el, 'What we keep', 'Leaving, blocking, reporting, or detected room expiry clears the conversation. We clear country codes when a chat closes. Abandoned messages and idle sessions are eligible for cleanup after one hour. Reports keep the reason, room ID, session identifiers, and time. Reports, blocks and match timings are eligible for cleanup after 30 days. Vercel hosts the app and Turso stores chat data. Hosting logs and provider backups have separate retention periods.');
+  helpSection(el, 'Blocking and spam', 'Block ends a chat without a report. A random browser key helps keep blocked browsers apart and limit spam across tabs. Clearing storage can reset it. We count active browsers searching or chatting. To limit repeated searches and safety notes, we use a temporary code derived from your network address. The code changes every minute. We don’t save the address in the chat database.');
+  helpSection(el, 'Age and privacy', 'Participants confirm their own age. We don’t verify identities. Your match may save what you send. Avoid sharing identifying or sensitive information.');
+}, 'safety');
 $('help').onclick = () => modal('How it works', el => {
   paragraph(el, 'Choose a topic and confirm you’re at least 18. Common Ground pairs you with one person who chose the same topic. The online count includes people searching or chatting in the last 45 seconds. You can wait, try another topic or cancel your search.');
   paragraph(el, 'If you lose your connection, return to the same tab within 45 seconds of your last check-in to try to rejoin the conversation. Delivered means the other browser received your message.');

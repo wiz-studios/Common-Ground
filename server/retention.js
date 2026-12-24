@@ -20,5 +20,6 @@ export function retentionStatements(db, now) {
     )`).bind(expired, now - grace),
     db.prepare('DELETE FROM sessions WHERE seen<?').bind(expired),
     db.prepare('DELETE FROM reports WHERE ts<?').bind(now - reportLifetime),
+    db.prepare('DELETE FROM safety_notes WHERE ts<?').bind(now - reportLifetime),
   ];
 }

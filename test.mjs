@@ -551,3 +551,61 @@ test('moderation requires a dedicated key, limits data, measures matches once, a
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM activity WHERE ts=0').first('n'), 0);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM chat_metrics').first('n'), 0);
 });
+
+test('trusted network limits survive new browser keys, expire and never record the address', async t => {
+  const {networkKey, limitNetwork} = await import('./server/safety.js');
+  const {env: {db}} = await fixture(t);
+  const now = 600_000;
+  const config = {VERCEL: '1', ABUSE_SECRET: token()};
+  const address = '198.51.100.5';
+  const request = new Request(url, {headers: {'x-vercel-forwarded-for': address}});
+  const actor = networkKey(request, now, config);
+  assert.ok(actor && !actor.includes(address));
+  assert.equal(networkKey(request, now, {...config, VERCEL: '0'}), null);
+  assert.equal(networkKey(new Request(url, {headers: {'x-forwarded-for': address}}), now, config), null);
+  assert.equal(networkKey(request, now + 1000, config), actor);
+  assert.notEqual(networkKey(request, now + 60000, config), actor);
+  for (let n = 0; n < 40; n++) assert.equal(await limitNetwork(db, 'join', actor, now), true);
+  assert.equal(await limitNetwork(db, 'join', actor, now), false);
+  for (let n = 0; n < 6; n++) assert.equal(await limitNetwork(db, 'safety', actor, now), true);
+  assert.equal(await limitNetwork(db, 'safety', actor, now), false);
+  assert.equal(await limitNetwork(db, 'join', actor, now + 60001), true);
+  assert.equal(await db.prepare('SELECT count(*) n FROM activity WHERE actor=?').bind(address).first('n'), 0);
+});
+
+test('private safety notes require validation, stay out of chat, and expire from the reviewer queue', async t => {
+  const {env: {db}, req, join, state} = await fixture(t);
+  const key = token(), browser = token(), peer = token(), secret = token();
+  const note = '<img src=x> The safety dialog has a problem';
+  const handler = createHandler(() => db, undefined, undefined, () => secret);
+  const admin = (payload, queue = 'open') => handler(new Request(url + '/api/moderation?queue=' + queue, {
+    method: payload ? 'POST' : 'GET',
+    headers: {'content-type': 'application/json', authorization: 'Bearer ' + secret},
+    body: payload ? JSON.stringify(payload) : undefined,
+  }));
+  for (const invalid of ['', '   ', 123, 'x'.repeat(401), '\0']) {
+    assert.equal((await req('safety', key, {note: invalid, browser}))[0], 400);
+  }
+  assert.equal((await req('safety', key, {note, browser}, 'https://other.test'))[0], 403);
+  await join(key);
+  await join(peer);
+  const {room} = await state(key);
+  const responses = await Promise.all([key, token()].map(k => req('safety', k, {browser, note})));
+  assert.deepEqual(responses.map(([code]) => code).sort(), [200, 429]);
+  const other = await state(peer, {room});
+  assert.equal(other.state, 'matched');
+  assert.equal(other.messages.length, 0);
+  assert.equal(JSON.stringify(other).includes(note), false);
+  assert.equal((await handler(new Request(url + '/api/moderation'))).status, 401);
+  const [row] = (await (await admin()).json()).reports;
+  assert.equal(row.reason, 'note');
+  assert.equal(row.note, note);
+  assert.notEqual(row.room, room);
+  assert.equal((await admin({kind: 'note', room: row.room, reviewed: true})).status, 200);
+  assert.equal((await (await admin()).json()).reports.length, 0);
+  assert.equal((await (await admin(null, 'reviewed')).json()).reports.length, 1);
+  await db.prepare('UPDATE safety_notes SET ts=0').run();
+  assert.equal((await (await admin(null, 'reviewed')).json()).reports.length, 0);
+  await join(token(), 'football');
+  assert.equal(await db.prepare('SELECT COUNT(*) AS count FROM safety_notes').first('count'), 0);
+});

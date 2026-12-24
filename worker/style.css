@@ -135,11 +135,28 @@ footer { border-top: 1px solid var(--line); color: var(--muted); min-height: 65p
 .chatfoot > small { margin-top: 8px; }
 dialog { width: min(calc(100% - 32px), 510px); max-height: 85dvh; overscroll-behavior: contain; padding: 25px; border: 1px solid var(--line); border-radius: 19px; background: var(--surface); color: var(--ink); box-shadow: 0 12px 50px #1a20332a; }
 dialog::backdrop { background: #1d23375c; }
-.dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
+.dialog-head {
+  position: sticky; top: -25px; z-index: 1; background: var(--surface);
+  margin: -25px -25px 0; padding: 16px 20px; border-bottom: 1px solid var(--line);
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
+dialog { scroll-padding-block: 84px 12px; }
+@media (max-width: 420px) {
+  .dialog-head h2 { font-size: 1.25rem; }
+  .dialog-head { padding: 8px 14px; }
+  dialog { scroll-padding-top: 70px; }
+}
 dialog h2 { font-size: 1.6rem; }
 dialog p { margin-top: 10px; }
 dialog h3 { margin-top: 18px; font-size: 1rem; letter-spacing: 0; }
 dialog label { display: block; margin: 18px 0 4px; font-weight: 650; }
+.safety-note { margin-top: 18px; padding-block: 4px 12px; border-block: 1px solid var(--line); }
+.safety-note p { font-size: .94rem; }
+.safety-note textarea {
+  display: block; width: 100%; margin: 12px 0; padding: 10px; resize: vertical;
+  font: inherit; color: var(--ink); background: white; border: 1px solid #777d79; border-radius: 8px;
+}
+.safety-note textarea:focus-visible { outline: 3px solid #255bb0; outline-offset: 2px; }
 dialog select { display: block; width: 100%; min-height: 44px; margin-bottom: 16px; padding: 8px; color: var(--ink); background: white; border: 1px solid #a8afa7; border-radius: 8px; }
 @media (max-width: 800px) {
   .frame { padding-inline: 24px; }
@@ -224,9 +241,9 @@ dialog select { display: block; width: 100%; min-height: 44px; margin-bottom: 16
   .chat-screen.compact-chat main { padding-block: 3px; }
   .compact-chat .chathead, .compact-chat .chatfoot { padding-block: 4px; }
   .compact-chat #log { padding-block: 6px; }
-  .chat-screen dialog {
+  dialog#info[open] {
     position: fixed;
-    inset: calc(var(--chat-top, 0px) + var(--chat-height, 100dvh) / 2) auto auto 50%;
+    inset: calc(var(--chat-top, 0px) + min(100dvh, var(--chat-height, 100dvh)) / 2) auto auto 50%;
     margin: 0;
     max-height: min(85dvh, calc(var(--chat-height, 100dvh) - 24px));
     transform: translate(-50%, -50%);

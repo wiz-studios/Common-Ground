@@ -6,7 +6,7 @@ import { grace, retentionStatements } from './retention.js';
 
 import { json } from './response.js';
 
-const actions = new Set(['join', 'state', 'send', 'leave', 'report', 'block', 'online', 'moderation', 'retention']);
+const actions = new Set(['join', 'state', 'send', 'leave', 'report', 'block', 'safety', 'online', 'moderation', 'retention']);
 
 export function createHandler(getDatabase, getCronSecret = () => undefined, getCountry = () => null, getModeratorSecret = () => undefined) {
   return async function handle(request) {
